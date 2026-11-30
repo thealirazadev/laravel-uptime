@@ -57,6 +57,68 @@ it('fails when the expected keyword is missing', function () {
     expect($check->error)->toBe('keyword_missing');
 });
 
+it('only scans the first 256 KB of the body for the keyword', function () {
+    $padding = str_repeat('a', RunHttpCheck::KEYWORD_SCAN_BYTES);
+    Http::fake([
+        'early.example/*' => Http::response('Welcome'.$padding, 200),
+        'late.example/*' => Http::response($padding.'Welcome', 200),
+    ]);
+    $early = Monitor::factory()->create(['url' => 'https://early.example/', 'expected_keyword' => 'Welcome']);
+    $late = Monitor::factory()->create(['url' => 'https://late.example/', 'expected_keyword' => 'Welcome']);
+
+    runCheck($early);
+    runCheck($late);
+
+    expect($early->checks()->sole()->ok)->toBeTrue();
+    expect($late->checks()->sole()->error)->toBe('keyword_missing');
+});
+
+it('scans only the final response body after a redirect', function () {
+    Http::fake([
+        'hop.example/*' => Http::response('Welcome from the redirect', 302, ['Location' => 'https://land.example/']),
+        'land.example/*' => Http::response('Landing page', 200),
+    ]);
+    $monitor = Monitor::factory()->create(['url' => 'https://hop.example/', 'expected_keyword' => 'Welcome']);
+
+    runCheck($monitor);
+
+    $check = $monitor->checks()->sole();
+    expect($check->ok)->toBeFalse();
+    expect($check->error)->toBe('keyword_missing');
+});
+
+it('resolves a relative redirect against the current url', function () {
+    Http::fake([
+        'rel.example/start' => Http::response('', 301, ['Location' => '/landing?x=1']),
+        'rel.example/landing*' => Http::response('Welcome', 200),
+    ]);
+    $monitor = Monitor::factory()->create(['url' => 'https://rel.example/start', 'expected_keyword' => 'Welcome']);
+
+    runCheck($monitor);
+
+    expect($monitor->checks()->sole()->ok)->toBeTrue();
+    Http::assertSent(fn ($request) => $request->url() === 'https://rel.example/landing?x=1');
+});
+
+it('fails a redirect to a non-http scheme without following it', function () {
+    Http::fake(['*' => Http::response('', 302, ['Location' => 'file:///etc/passwd'])]);
+    $monitor = Monitor::factory()->create(['url' => 'https://scheme.example/']);
+
+    runCheck($monitor);
+
+    expect($monitor->checks()->sole()->error)->toBe('connection_failed');
+    Http::assertSentCount(1);
+});
+
+it('treats a 3xx without a location as the final response', function () {
+    Http::fake(['*' => Http::response('', 304)]);
+    $monitor = Monitor::factory()->create(['expected_status' => 304]);
+
+    runCheck($monitor);
+
+    expect($monitor->checks()->sole()->ok)->toBeTrue();
+});
+
 it('classifies a timeout without throwing from the job', function () {
     Http::fake(fn () => throw new ConnectionException('cURL error 28: Operation timed out'));
     $monitor = Monitor::factory()->create();
@@ -109,6 +171,8 @@ it('turns an over-long redirect chain into a failed check, not a job error', fun
     $check = $monitor->checks()->sole();
     expect($check->ok)->toBeFalse();
     expect($check->error)->toBe('connection_failed');
+    // The initial request plus the maximum number of followed redirects.
+    Http::assertSentCount(1 + Monitor::MAX_REDIRECTS);
 });
 
 it('writes exactly one check row per run', function () {
