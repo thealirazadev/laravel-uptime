@@ -1,9 +1,11 @@
 <?php
 
+use App\Jobs\RunSslCheck;
 use App\Models\Check;
 use App\Models\Incident;
 use App\Models\Monitor;
 use App\Models\User;
+use Illuminate\Support\Facades\Queue;
 
 use function Pest\Laravel\actingAs;
 use function Pest\Laravel\delete;
@@ -139,4 +141,123 @@ it('deletes a monitor and cascades its checks and incidents', function () {
     expect(Monitor::count())->toBe(0);
     expect(Check::count())->toBe(0);
     expect(Incident::count())->toBe(0);
+});
+
+it('checks the certificate of a new https monitor right away', function () {
+    Queue::fake();
+
+    post('/monitors', validMonitorPayload(['url' => 'https://client-a.example']))->assertRedirect();
+    post('/monitors', validMonitorPayload(['url' => 'http://plain.example']))->assertRedirect();
+
+    Queue::assertPushed(RunSslCheck::class, 1);
+    Queue::assertPushed(RunSslCheck::class, fn (RunSslCheck $job) => $job->monitorId === Monitor::where('url', 'https://client-a.example')->value('id'));
+});
+
+it('clears the old host\'s certificate state and rechecks when the url changes', function () {
+    Queue::fake();
+    $this->freezeSecond();
+    $monitor = Monitor::factory()->create([
+        'url' => 'https://old.example',
+        'next_check_at' => now()->addMinutes(5),
+        'ssl_expires_at' => now()->addDays(5),
+        'ssl_checked_at' => now()->subHour(),
+        'ssl_notified_days' => 7,
+    ]);
+
+    put("/monitors/{$monitor->id}", validMonitorPayload(['url' => 'https://new.example', 'is_active' => '1']))
+        ->assertRedirect();
+
+    $monitor->refresh();
+    expect($monitor->ssl_expires_at)->toBeNull();
+    expect($monitor->ssl_checked_at)->toBeNull();
+    expect($monitor->ssl_notified_days)->toBeNull();
+    expect($monitor->next_check_at->equalTo(now()))->toBeTrue();
+    Queue::assertPushed(RunSslCheck::class, fn (RunSslCheck $job) => $job->monitorId === $monitor->id);
+});
+
+it('lets the new host warn at every threshold after a url change', function () {
+    Queue::fake();
+    // The old certificate already warned at 7 days. The new host's certificate
+    // expires in 10 days, which is not a renewal of the old one, so without the
+    // reset its 14-day and 7-day warnings would both be swallowed.
+    $monitor = Monitor::factory()->create([
+        'url' => 'https://old.example',
+        'ssl_expires_at' => now()->addDays(30),
+        'ssl_notified_days' => 7,
+    ]);
+
+    put("/monitors/{$monitor->id}", validMonitorPayload(['url' => 'https://new.example', 'is_active' => '1']));
+
+    expect($monitor->fresh()->applySslResult(now()->addDays(10)))->toBe(14);
+});
+
+it('keeps certificate state and schedule when the url is unchanged', function () {
+    Queue::fake();
+    $this->freezeSecond();
+    $monitor = Monitor::factory()->create([
+        'url' => 'https://client-a.example',
+        'interval_seconds' => 300,
+        'next_check_at' => now()->addMinutes(3),
+        'ssl_expires_at' => now()->addDays(40),
+        'ssl_notified_days' => 30,
+    ]);
+
+    put("/monitors/{$monitor->id}", validMonitorPayload(['name' => 'Renamed', 'is_active' => '1']))->assertRedirect();
+
+    $monitor->refresh();
+    expect($monitor->ssl_notified_days)->toBe(30);
+    expect($monitor->ssl_expires_at)->not->toBeNull();
+    expect($monitor->next_check_at->equalTo(now()->addMinutes(3)))->toBeTrue();
+    Queue::assertNotPushed(RunSslCheck::class);
+});
+
+it('applies a shorter interval from the last check instead of the old schedule', function () {
+    $this->freezeSecond();
+    $monitor = Monitor::factory()->create([
+        'interval_seconds' => 3600,
+        'last_checked_at' => now()->subSeconds(30),
+        'next_check_at' => now()->addSeconds(3570),
+    ]);
+
+    put("/monitors/{$monitor->id}", validMonitorPayload([
+        'url' => $monitor->url,
+        'interval_seconds' => 60,
+        'is_active' => '1',
+    ]))->assertRedirect();
+
+    expect($monitor->fresh()->next_check_at->equalTo(now()->addSeconds(30)))->toBeTrue();
+});
+
+it('makes the monitor due now when the shorter interval has already elapsed', function () {
+    $this->freezeSecond();
+    $monitor = Monitor::factory()->create([
+        'interval_seconds' => 3600,
+        'last_checked_at' => now()->subMinutes(10),
+        'next_check_at' => now()->addMinutes(50),
+    ]);
+
+    put("/monitors/{$monitor->id}", validMonitorPayload([
+        'url' => $monitor->url,
+        'interval_seconds' => 300,
+        'is_active' => '1',
+    ]))->assertRedirect();
+
+    expect($monitor->fresh()->next_check_at->equalTo(now()))->toBeTrue();
+});
+
+it('applies a longer interval from the last check too', function () {
+    $this->freezeSecond();
+    $monitor = Monitor::factory()->create([
+        'interval_seconds' => 60,
+        'last_checked_at' => now()->subSeconds(20),
+        'next_check_at' => now()->addSeconds(40),
+    ]);
+
+    put("/monitors/{$monitor->id}", validMonitorPayload([
+        'url' => $monitor->url,
+        'interval_seconds' => 900,
+        'is_active' => '1',
+    ]))->assertRedirect();
+
+    expect($monitor->fresh()->next_check_at->equalTo(now()->addSeconds(880)))->toBeTrue();
 });

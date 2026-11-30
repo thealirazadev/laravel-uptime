@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Http\Requests\StoreMonitorRequest;
 use App\Http\Requests\UpdateMonitorRequest;
+use App\Jobs\RunSslCheck;
 use App\Models\AlertChannel;
 use App\Models\Monitor;
 use App\Models\MonitorGroup;
@@ -37,6 +38,8 @@ class MonitorController extends Controller
         $monitor->save();
 
         $monitor->channels()->sync($request->validated('channels', []));
+
+        $this->checkCertificateNow($monitor);
 
         return redirect()
             ->route('monitors.show', $monitor)
@@ -72,12 +75,30 @@ class MonitorController extends Controller
 
     public function update(UpdateMonitorRequest $request, Monitor $monitor): RedirectResponse
     {
-        $monitor->update($request->validated());
+        $monitor->fill($request->validated());
+        $monitor->applySettingsChanges();
+        $monitor->save();
         $monitor->channels()->sync($request->validated('channels', []));
+
+        if ($monitor->wasChanged('url')) {
+            $this->checkCertificateNow($monitor);
+        }
 
         return redirect()
             ->route('monitors.show', $monitor)
             ->with('status', 'Monitor updated.');
+    }
+
+    /**
+     * Read a new target's certificate right away rather than at the next daily
+     * sweep, so the detail page and SSL warnings reflect the host being watched.
+     */
+    protected function checkCertificateNow(Monitor $monitor): void
+    {
+        // A freshly created monitor relies on the column default for is_active.
+        if (($monitor->is_active ?? true) && $monitor->isHttps()) {
+            RunSslCheck::dispatch($monitor->id);
+        }
     }
 
     public function destroy(Monitor $monitor): RedirectResponse
