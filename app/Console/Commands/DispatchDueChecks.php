@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Jobs\RunHttpCheck;
 use App\Models\Monitor;
+use Carbon\CarbonInterface;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
 
@@ -23,7 +24,7 @@ class DispatchDueChecks extends Command
             ->where('is_active', true)
             ->where('next_check_at', '<=', $now)
             ->orderBy('next_check_at')
-            ->get(['id', 'interval_seconds']);
+            ->get(['id', 'interval_seconds', 'next_check_at']);
 
         $dispatched = 0;
 
@@ -36,7 +37,7 @@ class DispatchDueChecks extends Command
                 ->whereKey($monitor->id)
                 ->where('next_check_at', '<=', $now)
                 ->update([
-                    'next_check_at' => $now->copy()->addSeconds($monitor->interval_seconds),
+                    'next_check_at' => static::nextSlot($monitor->next_check_at, $monitor->interval_seconds, $now),
                     'updated_at' => $now,
                 ]);
 
@@ -52,5 +53,26 @@ class DispatchDueChecks extends Command
         ]);
 
         return self::SUCCESS;
+    }
+
+    /**
+     * The first slot on the monitor's own schedule that lies after $now.
+     *
+     * The schedule is anchored to the previous slot rather than to the moment
+     * the tick happened to run. Stored timestamps have whole-second precision
+     * and the scheduler tick starts a variable fraction of a second (sometimes
+     * more) after the minute, so "now + interval" drifts later on every claim;
+     * once a tick lands on the near side of that drifted boundary the monitor is
+     * not due yet and its check slips by a whole minute. Stepping from the
+     * previous slot keeps the cadence exact, and slots missed while the
+     * scheduler was down are skipped rather than replayed back to back.
+     */
+    public static function nextSlot(CarbonInterface $previous, int $intervalSeconds, CarbonInterface $now): CarbonInterface
+    {
+        $interval = max(1, $intervalSeconds);
+        $elapsed = max(0, $now->getTimestamp() - $previous->getTimestamp());
+        $steps = intdiv($elapsed, $interval) + 1;
+
+        return $previous->copy()->addSeconds($steps * $interval);
     }
 }

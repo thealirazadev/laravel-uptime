@@ -51,8 +51,13 @@ Two independent layers, both required:
 
 - **Atomic claim in the dispatcher.** `uptime:dispatch-checks` selects candidate ids
   (`is_active = 1 AND next_check_at <= now`), then for each id executes a conditional update:
-  `UPDATE monitors SET next_check_at = now + interval_seconds WHERE id = ? AND next_check_at <= ?`
-  (bound to the `now` captured at selection). Only when the update reports one affected row is
+  `UPDATE monitors SET next_check_at = <next slot> WHERE id = ? AND next_check_at <= ?`
+  (bound to the `now` captured at selection). The next slot is stepped from the previous
+  `next_check_at` in whole intervals until it lies after `now`, not computed as
+  `now + interval_seconds`: anchoring to the tick time let the schedule creep later by the tick's
+  start-up delay, and a tick that then started promptly found the monitor not yet due, so its check
+  slipped a full minute. Slots missed while the scheduler was down are skipped, not replayed.
+  Only when the update reports one affected row is
   `RunHttpCheck` dispatched. Two scheduler processes racing on the same row means one claim wins
   and one no-ops - no double dispatch without locks or transactions across rows. The scheduled
   task additionally runs `onOneServer()` (cache locks on the database cache store) as a
