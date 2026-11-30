@@ -77,6 +77,10 @@ Slack and webhook URLs and the webhook secret are per-channel data stored with a
 cast, never env vars. The queue worker logs the thrown exception on every failed attempt, so
 `SendAlert` catches the sender's exception and rethrows a sanitized one that keeps only the HTTP
 status and channel id. `failed()` records an `alert_failed` timeline event after the last retry.
+Retries are only spent where they can help: a 4xx that will be rejected again (a revoked Slack
+webhook's 404 or 410, a 400 for a bad payload, a 401 or 403) fails the job immediately, so the
+timeline shows the failure within seconds rather than six minutes later, and a 429 waits for the
+receiver's `Retry-After` (capped at an hour) instead of the fixed backoff.
 On the edit screen secret fields are never pre-filled (a blank field keeps the stored value), and a
 channel's type cannot change after creation so its config shape cannot drift.
 
