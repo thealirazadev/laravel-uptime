@@ -12,7 +12,9 @@
   clocks; `Http::fake()` for check requests, Slack, and webhooks; `Mail::fake()` for mail;
   `Queue::fake()` when asserting dispatches, or run jobs synchronously when asserting effects.
   The one true-network seam, certificate fetching, is isolated in `Support/Ssl` and faked via
-  container binding.
+  container binding. `Tests\TestCase` binds a fake that reads no certificate for every test, so
+  a job dispatched inline (saving an https monitor queues a certificate check) never opens a TLS
+  connection; SSL tests bind their own fake over it.
 - **Factories** for every model drive setup; no hand-built rows in tests.
 
 ### What gets unit tests
