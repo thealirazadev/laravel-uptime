@@ -2,6 +2,8 @@
 
 use App\Jobs\RunHttpCheck;
 use App\Models\Monitor;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Psr7\Request;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Support\Facades\Cache;
@@ -139,6 +141,67 @@ it('classifies a generic connection failure', function () {
 
     expect($monitor->checks()->sole()->error)->toBe('connection_failed');
 });
+
+it('classifies by the curl error number, not by words in the target url', function (string $message, string $expected) {
+    Http::fake(fn () => throw new ConnectionException($message));
+    $monitor = Monitor::factory()->create();
+
+    runCheck($monitor);
+
+    expect($monitor->checks()->sole()->error)->toBe($expected);
+})->with([
+    'dns failure for a host named ssl' => [
+        'cURL error 6: Could not resolve host: ssl.example.com (see https://curl.se/libcurl/c/libcurl-errors.html) for https://ssl.example.com/',
+        'connection_failed',
+    ],
+    'refused connection to a timeout path' => [
+        'cURL error 7: Failed to connect to example.com port 443 (see https://curl.se/libcurl/c/libcurl-errors.html) for https://example.com/timeout',
+        'connection_failed',
+    ],
+    'expired certificate' => [
+        'cURL error 60: SSL certificate problem: certificate has expired (see https://curl.se/libcurl/c/libcurl-errors.html) for https://example.com/',
+        'tls_error',
+    ],
+    'handshake failure' => [
+        'cURL error 35: OpenSSL SSL_connect: Connection reset by peer (see https://curl.se/libcurl/c/libcurl-errors.html) for https://example.com/',
+        'tls_error',
+    ],
+    'operation timed out' => [
+        'cURL error 28: Operation timed out after 10001 milliseconds (see https://curl.se/libcurl/c/libcurl-errors.html) for https://example.com/',
+        'timeout',
+    ],
+]);
+
+it('reads the curl error number from the underlying transfer exception', function () {
+    Http::fake(function ($request) {
+        $guzzle = new ConnectException(
+            'handshake failed',
+            new Request('GET', 'https://example.com/'),
+            null,
+            ['errno' => 35],
+        );
+
+        throw new ConnectionException('handshake failed', 0, $guzzle);
+    });
+    $monitor = Monitor::factory()->create();
+
+    runCheck($monitor);
+
+    expect($monitor->checks()->sole()->error)->toBe('tls_error');
+});
+
+it('falls back to keywords only outside the url when there is no error number', function (string $message, string $expected) {
+    Http::fake(fn () => throw new ConnectionException($message));
+    $monitor = Monitor::factory()->create();
+
+    runCheck($monitor);
+
+    expect($monitor->checks()->sole()->error)->toBe($expected);
+})->with([
+    'timed out' => ['Read timed out', 'timeout'],
+    'ssl word in the url only' => ['Connection refused for https://ssl.example.com/timeout', 'connection_failed'],
+    'certificate' => ['peer certificate rejected', 'tls_error'],
+]);
 
 it('follows a redirect and evaluates the final response', function () {
     Http::fake([

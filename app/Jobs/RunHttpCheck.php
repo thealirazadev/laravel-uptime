@@ -5,6 +5,8 @@ namespace App\Jobs;
 use App\Models\Monitor;
 use App\Support\CheckOutcome;
 use App\Support\Http\CappedBody;
+use GuzzleHttp\Exception\ConnectException as GuzzleConnectException;
+use GuzzleHttp\Exception\RequestException as GuzzleRequestException;
 use GuzzleHttp\Psr7\Uri;
 use GuzzleHttp\Psr7\UriResolver;
 use Illuminate\Bus\Queueable;
@@ -193,19 +195,60 @@ class RunHttpCheck implements ShouldQueue
             : false;
     }
 
+    /**
+     * cURL error numbers that mean the TLS handshake or certificate failed.
+     * 28 (operation timed out) is the only timeout code; anything else is a
+     * plain connection failure.
+     */
+    protected const CURL_TLS_ERRORS = [35, 51, 53, 54, 58, 59, 60, 64, 66, 77, 80, 82, 83, 90, 91, 98];
+
+    protected const CURL_TIMEOUT = 28;
+
+    /**
+     * Classify a failed request by its cURL error number. The message also
+     * carries the target URL, so matching words in it would misfile, say, a DNS
+     * failure for "ssl.example.com" as a TLS error or any URL containing
+     * "timeout" as a timeout. Words are only a fallback when no cURL error
+     * number is available, and then only with URLs stripped out first.
+     */
     protected function classifyConnectionError(ConnectionException $e): string
     {
-        $message = strtolower($e->getMessage());
+        $errno = $this->curlErrorNumber($e);
+
+        if ($errno !== null) {
+            return match (true) {
+                $errno === self::CURL_TIMEOUT => 'timeout',
+                in_array($errno, self::CURL_TLS_ERRORS, true) => 'tls_error',
+                default => 'connection_failed',
+            };
+        }
+
+        $message = strtolower((string) preg_replace('~[a-z][a-z0-9+.-]*://\S+~i', '', $e->getMessage()));
 
         return match (true) {
             str_contains($message, 'timed out'),
-            str_contains($message, 'timeout'),
-            str_contains($message, 'error 28') => 'timeout',
+            str_contains($message, 'timeout') => 'timeout',
             str_contains($message, 'ssl'),
-            str_contains($message, 'certificate'),
-            str_contains($message, 'error 35'),
-            str_contains($message, 'error 60') => 'tls_error',
+            str_contains($message, 'certificate') => 'tls_error',
             default => 'connection_failed',
         };
+    }
+
+    /** The cURL error number behind a connection failure, if there is one. */
+    protected function curlErrorNumber(ConnectionException $e): ?int
+    {
+        $previous = $e->getPrevious();
+
+        if ($previous instanceof GuzzleConnectException || $previous instanceof GuzzleRequestException) {
+            $errno = $previous->getHandlerContext()['errno'] ?? null;
+
+            if (is_int($errno) && $errno > 0) {
+                return $errno;
+            }
+        }
+
+        return preg_match('/\bcURL error (\d+)\b/i', $e->getMessage(), $matches) === 1
+            ? (int) $matches[1]
+            : null;
     }
 }
