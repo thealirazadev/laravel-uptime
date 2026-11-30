@@ -27,6 +27,14 @@ job for a monitor that is already being checked is dropped rather than requeued.
 covers most cases; together they make two concurrent checks of one monitor impossible across
 retries and servers.
 
+The job is also `ShouldBeUnique` per monitor, held from dispatch until the check finishes. When
+workers fall behind (a hosting outage takes many sites down at once and every check waits out its
+timeout), the dispatcher keeps claiming each interval, and without this every claim added another
+job: the queue grew without bound and workers spent their time on stale checks. Now a backlog holds
+at most one pending check per monitor. The job declares a worker `$timeout` equal to the worst-case
+runtime, and the database queue's `retry_after` defaults to 240 seconds so a slow check is never
+killed by the worker's 60-second default or redelivered to a second worker while still running.
+
 ## 3. The overlap lock lasts as long as the slowest possible check
 
 Bug found in review: the lock originally expired after 60 seconds, but a check follows up to five

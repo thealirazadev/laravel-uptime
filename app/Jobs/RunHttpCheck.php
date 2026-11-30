@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Models\Monitor;
 use App\Support\CheckOutcome;
 use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Http\Client\ConnectionException;
@@ -14,9 +15,33 @@ use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
-class RunHttpCheck implements ShouldQueue
+class RunHttpCheck implements ShouldBeUnique, ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+
+    /**
+     * Worst-case runtime of a single check in seconds: the initial request plus
+     * every followed redirect, each capped at the per-request timeout ceiling,
+     * with a fixed buffer for the body scan and the check/incident writes.
+     */
+    public const MAX_RUNTIME_SECONDS = (1 + Monitor::MAX_REDIRECTS) * Monitor::MAX_TIMEOUT_SECONDS + 15;
+
+    /**
+     * Worker timeout for this job. Without it the worker's default (60 s) would
+     * kill a legitimately slow check part way through its redirect chain. The
+     * queue connection's retry_after must stay above this value, or a check
+     * still in flight is handed to a second worker.
+     */
+    public int $timeout = self::MAX_RUNTIME_SECONDS;
+
+    /**
+     * How long a queued check counts as pending for its monitor. While one is
+     * queued or running, the dispatcher's next claim for that monitor adds no
+     * second job, so a backlog holds at most one check per monitor instead of
+     * one per missed interval. The ceiling only matters if a job is lost
+     * without failing (a flushed queue): checks then resume after it.
+     */
+    public int $uniqueFor = 900;
 
     /** A failing target is a valid result, not a job error; never retry the check. */
     public int $tries = 1;
@@ -42,14 +67,18 @@ class RunHttpCheck implements ShouldQueue
     }
 
     /**
-     * Worst-case runtime of a single check: the initial request plus every
-     * followed redirect, each capped at the per-request timeout ceiling, with a
-     * fixed buffer for the body scan and the check/incident writes. The overlap
-     * lock is sized from this so it cannot expire while a check is still in flight.
+     * The overlap lock lasts the worst-case check runtime (MAX_RUNTIME_SECONDS),
+     * so it cannot expire while a check is still in flight.
      */
     public static function lockSeconds(): int
     {
-        return (1 + Monitor::MAX_REDIRECTS) * Monitor::MAX_TIMEOUT_SECONDS + 15;
+        return static::MAX_RUNTIME_SECONDS;
+    }
+
+    /** One pending check per monitor; see $uniqueFor. */
+    public function uniqueId(): string
+    {
+        return (string) $this->monitorId;
     }
 
     public function handle(): void
