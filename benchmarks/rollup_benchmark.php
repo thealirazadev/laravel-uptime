@@ -125,10 +125,16 @@ Artisan::call('uptime:rollup day');
 $dayMs = (hrtime(true) - $t0) / 1e6;
 $dayRollups = CheckRollup::where('period', 'day')->count();
 
+// Time a steady-state hourly run: what the scheduler pays every hour once the
+// backfill above exists (it resumes from each monitor's newest rollup).
+$t0 = hrtime(true);
+Artisan::call('uptime:rollup hour');
+$rerunMs = (hrtime(true) - $t0) / 1e6;
+
 @unlink($tmp);
 
 printf(
-    "monitors=%d days=%d checks/hour=%d | raw_checks=%s | rollup hour: %.0f ms (%s rows) | rollup day: %.0f ms (%s rows) | peak_mem=%.0f MB\n",
+    "monitors=%d days=%d checks/hour=%d | raw_checks=%s | rollup hour: %.0f ms (%s rows) | rollup day: %.0f ms (%s rows) | next hourly run: %.0f ms | peak_mem=%.0f MB\n",
     $monitors,
     $days,
     $perHour,
@@ -137,5 +143,6 @@ printf(
     number_format($hourRollups),
     $dayMs,
     number_format($dayRollups),
+    $rerunMs,
     memory_get_peak_usage(true) / 1048576,
 );
