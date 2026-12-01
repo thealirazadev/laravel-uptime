@@ -37,11 +37,13 @@ class RollupChecks extends Command
     protected function rollupHours(): void
     {
         $boundary = now()->startOfHour();
+        $resumeFrom = $this->resumePoints('hour', fn (Carbon $latest) => $latest->subHour());
 
-        Monitor::query()->pluck('id')->each(function (int $monitorId) use ($boundary) {
+        Monitor::query()->pluck('id')->each(function (int $monitorId) use ($boundary, $resumeFrom) {
             $checks = Check::query()
                 ->where('monitor_id', $monitorId)
                 ->where('checked_at', '<', $boundary)
+                ->when($resumeFrom->get($monitorId), fn ($query, Carbon $from) => $query->where('checked_at', '>=', $from))
                 ->get(['ok', 'response_time_ms', 'checked_at']);
 
             if ($checks->isEmpty()) {
@@ -72,12 +74,14 @@ class RollupChecks extends Command
     protected function rollupDays(): void
     {
         $boundary = now()->startOfDay();
+        $resumeFrom = $this->resumePoints('day', fn (Carbon $latest) => $latest->subDay());
 
-        Monitor::query()->pluck('id')->each(function (int $monitorId) use ($boundary) {
+        Monitor::query()->pluck('id')->each(function (int $monitorId) use ($boundary, $resumeFrom) {
             $hours = CheckRollup::query()
                 ->where('monitor_id', $monitorId)
                 ->where('period', 'hour')
                 ->where('period_start', '<', $boundary)
+                ->when($resumeFrom->get($monitorId), fn ($query, Carbon $from) => $query->where('period_start', '>=', $from))
                 ->get();
 
             if ($hours->isEmpty()) {
@@ -104,6 +108,32 @@ class RollupChecks extends Command
 
             $this->upsert($rows);
         });
+    }
+
+    /**
+     * Where each monitor's next run of this period can start, keyed by monitor id.
+     *
+     * Buckets before a monitor's newest rollup are final: checked_at is stamped
+     * when the check is written, so no new raw row can land in an hour that has
+     * already ended, and the daily rollup runs after the hourly one has closed
+     * the day. Re-reading every source row still on disk instead made each run
+     * scan the whole raw retention window (a week of checks per monitor) only to
+     * rewrite identical rollups. The newest bucket and the one before it are
+     * still re-aggregated, so a run that was cut short or ran out of order
+     * repairs itself on the next one. Monitors with no rollup yet are absent and
+     * get a full backfill.
+     *
+     * @param  callable(Carbon): Carbon  $stepBack
+     * @return Collection<int, Carbon>
+     */
+    protected function resumePoints(string $period, callable $stepBack): Collection
+    {
+        return CheckRollup::query()
+            ->where('period', $period)
+            ->groupBy('monitor_id')
+            ->selectRaw('monitor_id, MAX(period_start) as latest')
+            ->pluck('latest', 'monitor_id')
+            ->map(fn (string $latest) => $stepBack(Carbon::parse($latest)));
     }
 
     /**
