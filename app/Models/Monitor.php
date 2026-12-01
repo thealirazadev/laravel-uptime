@@ -15,6 +15,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class Monitor extends Model
@@ -294,6 +295,37 @@ class Monitor extends Model
         $this->save();
     }
 
+    /**
+     * Apply a finished probe to this monitor's current row instead of the copy
+     * the probe started from. A check or certificate read can take minutes, and
+     * in that time the operator may pause, delete or re-point the monitor; a
+     * result computed for that stale copy must not open an incident, send an
+     * alert or overwrite newer state.
+     *
+     * The row is re-read under a row lock for the length of a transaction, so a
+     * pause that lands while the result is being applied waits for it rather
+     * than racing it. The callback runs only when the row still exists, is still
+     * active and still points at the URL that was probed. Returns the current
+     * monitor after the callback ran, or null when the result was discarded.
+     *
+     * @param  callable(self): void  $apply
+     */
+    public function applyToCurrent(callable $apply): ?self
+    {
+        return DB::transaction(function () use ($apply): ?self {
+            /** @var self|null $current */
+            $current = static::query()->lockForUpdate()->find($this->getKey());
+
+            if ($current === null || ! $current->is_active || $current->url !== $this->url) {
+                return null;
+            }
+
+            $apply($current);
+
+            return $current;
+        });
+    }
+
     /** Open the single incident for the current down transition and log it. */
     protected function openIncidentRecord(): void
     {
@@ -310,9 +342,12 @@ class Monitor extends Model
             'incident_id' => $incident->id,
         ]);
 
-        // The only place open alerts fire: dedup is structural, not a flag.
+        // The only place open alerts fire: dedup is structural, not a flag. The
+        // alerts go out only once the incident is committed, so a rolled-back
+        // result never notifies anyone.
         foreach ($this->enabledChannels() as $channel) {
-            SendAlert::dispatch($channel->id, AlertPayload::incidentOpened($this, $incident), $incident->id);
+            SendAlert::dispatch($channel->id, AlertPayload::incidentOpened($this, $incident), $incident->id)
+                ->afterCommit();
         }
     }
 
@@ -385,7 +420,8 @@ class Monitor extends Model
 
         // The only place recovery alerts fire.
         foreach ($this->enabledChannels() as $channel) {
-            SendAlert::dispatch($channel->id, AlertPayload::incidentClosed($this, $incident), $incident->id);
+            SendAlert::dispatch($channel->id, AlertPayload::incidentClosed($this, $incident), $incident->id)
+                ->afterCommit();
         }
     }
 }
