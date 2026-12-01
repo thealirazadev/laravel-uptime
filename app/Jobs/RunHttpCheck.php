@@ -62,13 +62,26 @@ class RunHttpCheck implements ShouldQueue
 
         $outcome = $this->performCheck($monitor);
 
-        $monitor->checks()->create([
-            'ok' => $outcome->ok,
-            'http_status' => $outcome->httpStatus,
-            'response_time_ms' => $outcome->responseTimeMs,
-            'error' => $outcome->error,
-            'checked_at' => now(),
-        ]);
+        // The request can run for minutes. If the monitor was paused, deleted or
+        // pointed at another URL meanwhile, this result no longer describes it:
+        // drop it rather than record it, open an incident or alert.
+        $current = $monitor->applyToCurrent(function (Monitor $current) use ($outcome): void {
+            $current->checks()->create([
+                'ok' => $outcome->ok,
+                'http_status' => $outcome->httpStatus,
+                'response_time_ms' => $outcome->responseTimeMs,
+                'error' => $outcome->error,
+                'checked_at' => now(),
+            ]);
+
+            $current->applyCheckResult($outcome);
+        });
+
+        if ($current === null) {
+            Log::info('check.discarded', ['monitor_id' => $monitor->id]);
+
+            return;
+        }
 
         if (! $outcome->ok) {
             Log::warning('check.failed', [
@@ -77,8 +90,6 @@ class RunHttpCheck implements ShouldQueue
                 'http_status' => $outcome->httpStatus,
             ]);
         }
-
-        $monitor->applyCheckResult($outcome);
     }
 
     /**

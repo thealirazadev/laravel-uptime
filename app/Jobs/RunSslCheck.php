@@ -40,18 +40,36 @@ class RunSslCheck implements ShouldQueue
         }
 
         $expiresAt = $ssl->expiresAt($monitor->url);
+        $threshold = null;
 
-        // Connection or parse failure: keep stale values, never alert. The HTTP
-        // check owns reachability, so a TLS read failure is not a downtime signal.
-        if ($expiresAt === null) {
-            $monitor->ssl_checked_at = now();
-            $monitor->save();
-            Log::warning('ssl.check_failed', ['monitor_id' => $monitor->id]);
+        // The TLS read can be slow. If the monitor was paused, deleted or pointed
+        // at another host meanwhile, this certificate no longer belongs to it:
+        // drop the result rather than store it or warn about it.
+        $current = $monitor->applyToCurrent(function (Monitor $current) use ($expiresAt, &$threshold): void {
+            // Connection or parse failure: keep stale values, never alert. The
+            // HTTP check owns reachability, so a TLS read failure is not a
+            // downtime signal.
+            if ($expiresAt === null) {
+                $current->ssl_checked_at = now();
+                $current->save();
+
+                return;
+            }
+
+            $threshold = $current->applySslResult($expiresAt);
+        });
+
+        if ($current === null) {
+            Log::info('ssl.check_discarded', ['monitor_id' => $monitor->id]);
 
             return;
         }
 
-        $threshold = $monitor->applySslResult($expiresAt);
+        if ($expiresAt === null) {
+            Log::warning('ssl.check_failed', ['monitor_id' => $monitor->id]);
+
+            return;
+        }
 
         if ($threshold === null) {
             return;
@@ -59,8 +77,8 @@ class RunSslCheck implements ShouldQueue
 
         $daysLeft = Monitor::sslDaysLeft($expiresAt);
 
-        foreach ($monitor->enabledChannels() as $channel) {
-            SendAlert::dispatch($channel->id, AlertPayload::sslWarning($monitor, $expiresAt, $daysLeft, $threshold));
+        foreach ($current->enabledChannels() as $channel) {
+            SendAlert::dispatch($channel->id, AlertPayload::sslWarning($current, $expiresAt, $daysLeft, $threshold));
         }
 
         Log::warning('ssl.warning_sent', [
