@@ -4,10 +4,16 @@ namespace App\Jobs;
 
 use App\Models\Monitor;
 use App\Support\CheckOutcome;
+use App\Support\Http\CappedBody;
+use GuzzleHttp\Exception\ConnectException as GuzzleConnectException;
+use GuzzleHttp\Exception\RequestException as GuzzleRequestException;
+use GuzzleHttp\Psr7\Uri;
+use GuzzleHttp\Psr7\UriResolver;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Response;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
@@ -20,6 +26,13 @@ class RunHttpCheck implements ShouldQueue
 
     /** A failing target is a valid result, not a job error; never retry the check. */
     public int $tries = 1;
+
+    /**
+     * Bytes of the response body kept for the keyword scan. Everything past this
+     * is discarded as it streams in, so a huge or endless body cannot exhaust the
+     * worker's memory.
+     */
+    public const KEYWORD_SCAN_BYTES = 262_144;
 
     public function __construct(public int $monitorId) {}
 
@@ -87,56 +100,155 @@ class RunHttpCheck implements ShouldQueue
      */
     protected function performCheck(Monitor $monitor): CheckOutcome
     {
+        // A status-only check keeps none of the body; a keyword check keeps only
+        // the leading bytes it scans. Either way memory use is bounded.
+        $limit = $monitor->expected_keyword === null ? 0 : static::KEYWORD_SCAN_BYTES;
+        $url = $monitor->url;
         $start = hrtime(true);
 
-        try {
-            $response = Http::withUserAgent(config('uptime.http_user_agent'))
-                ->timeout($monitor->timeout_seconds)
-                ->withOptions(['allow_redirects' => ['max' => Monitor::MAX_REDIRECTS]])
-                ->get($monitor->url);
-        } catch (ConnectionException $e) {
-            return CheckOutcome::failure($this->classifyConnectionError($e));
-        } catch (\Throwable $e) {
-            Log::error('check.exception', [
-                'monitor_id' => $monitor->id,
-                'exception' => $e::class,
-            ]);
+        // Redirects are followed here rather than by the HTTP client so that each
+        // hop gets its own capped sink: only the final response's body is
+        // scanned, and the client never shares (and closes) one sink across hops.
+        for ($hop = 0; ; $hop++) {
+            $body = new CappedBody($limit);
 
-            return CheckOutcome::failure('connection_failed');
+            try {
+                $response = $this->fetch($monitor, $url, $body);
+            } catch (ConnectionException $e) {
+                $body->close();
+
+                return CheckOutcome::failure($this->classifyConnectionError($e));
+            } catch (\Throwable $e) {
+                $body->close();
+                Log::error('check.exception', [
+                    'monitor_id' => $monitor->id,
+                    'exception' => $e::class,
+                ]);
+
+                return CheckOutcome::failure('connection_failed');
+            }
+
+            $next = $this->redirectTarget($url, $response);
+
+            if ($next === null) {
+                break;
+            }
+
+            $body->close();
+
+            // Too many hops, or a redirect to a non-HTTP scheme, is a failed check.
+            if ($hop >= Monitor::MAX_REDIRECTS || $next === false) {
+                return CheckOutcome::failure('connection_failed');
+            }
+
+            $url = $next;
         }
 
         $elapsedMs = (int) round((hrtime(true) - $start) / 1_000_000);
         $status = $response->status();
 
-        if ($status !== $monitor->expected_status) {
-            return CheckOutcome::failure('status_mismatch:'.$status, $status, $elapsedMs);
-        }
+        try {
+            if ($status !== $monitor->expected_status) {
+                return CheckOutcome::failure('status_mismatch:'.$status, $status, $elapsedMs);
+            }
 
-        if ($monitor->expected_keyword !== null) {
-            // Scan only the first 256 KB so a huge body cannot exhaust memory.
-            $body = mb_substr($response->body(), 0, 262_144);
-
-            if (stripos($body, $monitor->expected_keyword) === false) {
+            if ($monitor->expected_keyword !== null
+                && stripos($body->contents(), $monitor->expected_keyword) === false) {
                 return CheckOutcome::failure('keyword_missing', $status, $elapsedMs);
             }
-        }
 
-        return CheckOutcome::success($status, $elapsedMs);
+            return CheckOutcome::success($status, $elapsedMs);
+        } finally {
+            $body->close();
+        }
     }
 
+    /** One request with redirects disabled, streaming the body into the capped sink. */
+    protected function fetch(Monitor $monitor, string $url, CappedBody $body): Response
+    {
+        return Http::withUserAgent(config('uptime.http_user_agent'))
+            ->timeout($monitor->timeout_seconds)
+            ->withOptions([
+                'allow_redirects' => false,
+                'sink' => $body->resource(),
+            ])
+            ->get($url);
+    }
+
+    /**
+     * Where a response redirects to: the absolute URL to follow, null when it is
+     * not a redirect (a 3xx without a Location is treated as final, as the HTTP
+     * client did), or false when the target is not an http(s) URL.
+     */
+    protected function redirectTarget(string $from, Response $response): string|false|null
+    {
+        $location = $response->header('Location');
+
+        if (! $response->redirect() || $location === '') {
+            return null;
+        }
+
+        $target = UriResolver::resolve(new Uri($from), new Uri($location));
+
+        return in_array(strtolower($target->getScheme()), ['http', 'https'], true)
+            ? (string) $target
+            : false;
+    }
+
+    /**
+     * cURL error numbers that mean the TLS handshake or certificate failed.
+     * 28 (operation timed out) is the only timeout code; anything else is a
+     * plain connection failure.
+     */
+    protected const CURL_TLS_ERRORS = [35, 51, 53, 54, 58, 59, 60, 64, 66, 77, 80, 82, 83, 90, 91, 98];
+
+    protected const CURL_TIMEOUT = 28;
+
+    /**
+     * Classify a failed request by its cURL error number. The message also
+     * carries the target URL, so matching words in it would misfile, say, a DNS
+     * failure for "ssl.example.com" as a TLS error or any URL containing
+     * "timeout" as a timeout. Words are only a fallback when no cURL error
+     * number is available, and then only with URLs stripped out first.
+     */
     protected function classifyConnectionError(ConnectionException $e): string
     {
-        $message = strtolower($e->getMessage());
+        $errno = $this->curlErrorNumber($e);
+
+        if ($errno !== null) {
+            return match (true) {
+                $errno === self::CURL_TIMEOUT => 'timeout',
+                in_array($errno, self::CURL_TLS_ERRORS, true) => 'tls_error',
+                default => 'connection_failed',
+            };
+        }
+
+        $message = strtolower((string) preg_replace('~[a-z][a-z0-9+.-]*://\S+~i', '', $e->getMessage()));
 
         return match (true) {
             str_contains($message, 'timed out'),
-            str_contains($message, 'timeout'),
-            str_contains($message, 'error 28') => 'timeout',
+            str_contains($message, 'timeout') => 'timeout',
             str_contains($message, 'ssl'),
-            str_contains($message, 'certificate'),
-            str_contains($message, 'error 35'),
-            str_contains($message, 'error 60') => 'tls_error',
+            str_contains($message, 'certificate') => 'tls_error',
             default => 'connection_failed',
         };
+    }
+
+    /** The cURL error number behind a connection failure, if there is one. */
+    protected function curlErrorNumber(ConnectionException $e): ?int
+    {
+        $previous = $e->getPrevious();
+
+        if ($previous instanceof GuzzleConnectException || $previous instanceof GuzzleRequestException) {
+            $errno = $previous->getHandlerContext()['errno'] ?? null;
+
+            if (is_int($errno) && $errno > 0) {
+                return $errno;
+            }
+        }
+
+        return preg_match('/\bcURL error (\d+)\b/i', $e->getMessage(), $matches) === 1
+            ? (int) $matches[1]
+            : null;
     }
 }

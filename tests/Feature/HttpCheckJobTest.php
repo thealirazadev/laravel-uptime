@@ -2,6 +2,8 @@
 
 use App\Jobs\RunHttpCheck;
 use App\Models\Monitor;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Psr7\Request;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Support\Facades\Cache;
@@ -57,6 +59,68 @@ it('fails when the expected keyword is missing', function () {
     expect($check->error)->toBe('keyword_missing');
 });
 
+it('only scans the first 256 KB of the body for the keyword', function () {
+    $padding = str_repeat('a', RunHttpCheck::KEYWORD_SCAN_BYTES);
+    Http::fake([
+        'early.example/*' => Http::response('Welcome'.$padding, 200),
+        'late.example/*' => Http::response($padding.'Welcome', 200),
+    ]);
+    $early = Monitor::factory()->create(['url' => 'https://early.example/', 'expected_keyword' => 'Welcome']);
+    $late = Monitor::factory()->create(['url' => 'https://late.example/', 'expected_keyword' => 'Welcome']);
+
+    runCheck($early);
+    runCheck($late);
+
+    expect($early->checks()->sole()->ok)->toBeTrue();
+    expect($late->checks()->sole()->error)->toBe('keyword_missing');
+});
+
+it('scans only the final response body after a redirect', function () {
+    Http::fake([
+        'hop.example/*' => Http::response('Welcome from the redirect', 302, ['Location' => 'https://land.example/']),
+        'land.example/*' => Http::response('Landing page', 200),
+    ]);
+    $monitor = Monitor::factory()->create(['url' => 'https://hop.example/', 'expected_keyword' => 'Welcome']);
+
+    runCheck($monitor);
+
+    $check = $monitor->checks()->sole();
+    expect($check->ok)->toBeFalse();
+    expect($check->error)->toBe('keyword_missing');
+});
+
+it('resolves a relative redirect against the current url', function () {
+    Http::fake([
+        'rel.example/start' => Http::response('', 301, ['Location' => '/landing?x=1']),
+        'rel.example/landing*' => Http::response('Welcome', 200),
+    ]);
+    $monitor = Monitor::factory()->create(['url' => 'https://rel.example/start', 'expected_keyword' => 'Welcome']);
+
+    runCheck($monitor);
+
+    expect($monitor->checks()->sole()->ok)->toBeTrue();
+    Http::assertSent(fn ($request) => $request->url() === 'https://rel.example/landing?x=1');
+});
+
+it('fails a redirect to a non-http scheme without following it', function () {
+    Http::fake(['*' => Http::response('', 302, ['Location' => 'file:///etc/passwd'])]);
+    $monitor = Monitor::factory()->create(['url' => 'https://scheme.example/']);
+
+    runCheck($monitor);
+
+    expect($monitor->checks()->sole()->error)->toBe('connection_failed');
+    Http::assertSentCount(1);
+});
+
+it('treats a 3xx without a location as the final response', function () {
+    Http::fake(['*' => Http::response('', 304)]);
+    $monitor = Monitor::factory()->create(['expected_status' => 304]);
+
+    runCheck($monitor);
+
+    expect($monitor->checks()->sole()->ok)->toBeTrue();
+});
+
 it('classifies a timeout without throwing from the job', function () {
     Http::fake(fn () => throw new ConnectionException('cURL error 28: Operation timed out'));
     $monitor = Monitor::factory()->create();
@@ -77,6 +141,67 @@ it('classifies a generic connection failure', function () {
 
     expect($monitor->checks()->sole()->error)->toBe('connection_failed');
 });
+
+it('classifies by the curl error number, not by words in the target url', function (string $message, string $expected) {
+    Http::fake(fn () => throw new ConnectionException($message));
+    $monitor = Monitor::factory()->create();
+
+    runCheck($monitor);
+
+    expect($monitor->checks()->sole()->error)->toBe($expected);
+})->with([
+    'dns failure for a host named ssl' => [
+        'cURL error 6: Could not resolve host: ssl.example.com (see https://curl.se/libcurl/c/libcurl-errors.html) for https://ssl.example.com/',
+        'connection_failed',
+    ],
+    'refused connection to a timeout path' => [
+        'cURL error 7: Failed to connect to example.com port 443 (see https://curl.se/libcurl/c/libcurl-errors.html) for https://example.com/timeout',
+        'connection_failed',
+    ],
+    'expired certificate' => [
+        'cURL error 60: SSL certificate problem: certificate has expired (see https://curl.se/libcurl/c/libcurl-errors.html) for https://example.com/',
+        'tls_error',
+    ],
+    'handshake failure' => [
+        'cURL error 35: OpenSSL SSL_connect: Connection reset by peer (see https://curl.se/libcurl/c/libcurl-errors.html) for https://example.com/',
+        'tls_error',
+    ],
+    'operation timed out' => [
+        'cURL error 28: Operation timed out after 10001 milliseconds (see https://curl.se/libcurl/c/libcurl-errors.html) for https://example.com/',
+        'timeout',
+    ],
+]);
+
+it('reads the curl error number from the underlying transfer exception', function () {
+    Http::fake(function ($request) {
+        $guzzle = new ConnectException(
+            'handshake failed',
+            new Request('GET', 'https://example.com/'),
+            null,
+            ['errno' => 35],
+        );
+
+        throw new ConnectionException('handshake failed', 0, $guzzle);
+    });
+    $monitor = Monitor::factory()->create();
+
+    runCheck($monitor);
+
+    expect($monitor->checks()->sole()->error)->toBe('tls_error');
+});
+
+it('falls back to keywords only outside the url when there is no error number', function (string $message, string $expected) {
+    Http::fake(fn () => throw new ConnectionException($message));
+    $monitor = Monitor::factory()->create();
+
+    runCheck($monitor);
+
+    expect($monitor->checks()->sole()->error)->toBe($expected);
+})->with([
+    'timed out' => ['Read timed out', 'timeout'],
+    'ssl word in the url only' => ['Connection refused for https://ssl.example.com/timeout', 'connection_failed'],
+    'certificate' => ['peer certificate rejected', 'tls_error'],
+]);
 
 it('follows a redirect and evaluates the final response', function () {
     Http::fake([
@@ -109,6 +234,8 @@ it('turns an over-long redirect chain into a failed check, not a job error', fun
     $check = $monitor->checks()->sole();
     expect($check->ok)->toBeFalse();
     expect($check->error)->toBe('connection_failed');
+    // The initial request plus the maximum number of followed redirects.
+    Http::assertSentCount(1 + Monitor::MAX_REDIRECTS);
 });
 
 it('writes exactly one check row per run', function () {

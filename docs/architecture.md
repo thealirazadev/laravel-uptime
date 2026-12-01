@@ -102,7 +102,13 @@ Raw `checks` rows are the write-hot table and are never queried over long ranges
 - Request: `GET` via Laravel's HTTP client, `timeout_seconds` (1-30, default 10), redirects
   followed (max 5), user agent from `UPTIME_HTTP_USER_AGENT`. TLS verification on.
 - A check is **ok** when the final HTTP status equals `expected_status` (default 200) AND, if
-  `expected_keyword` is set, the first 256 KB of the body contains it (case-insensitive).
+  `expected_keyword` is set, the first 256 KB of the final response's body contains it
+  (case-insensitive).
+- The body streams into a capped sink (`Support/Http/CappedBody`) that keeps at most those 256 KB
+  and discards the rest as it arrives, or keeps nothing when no keyword is set, so a huge or
+  endless response cannot exhaust a worker's memory. Redirects are followed by the job itself,
+  one request per hop with a fresh sink, so a redirect page's body is never scanned; a hop to a
+  non-http(s) scheme or past the fifth redirect fails the check as `connection_failed`.
 - A check is **fail** on connection error, timeout, TLS failure, wrong status, or missing keyword.
   `error` stores a short reason (`timeout`, `connection_failed`, `status_mismatch:503`,
   `keyword_missing`, `tls_error`), truncated to 255 chars. `response_time_ms` is null when no
