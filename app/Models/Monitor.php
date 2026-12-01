@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Jobs\SendAlert;
 use App\Support\Alerts\AlertPayload;
 use App\Support\CheckOutcome;
+use App\Support\RollupStats;
 use Carbon\CarbonInterface;
 use Database\Factories\MonitorFactory;
 use Illuminate\Database\Eloquent\Builder;
@@ -176,34 +177,13 @@ class Monitor extends Model
      */
     public function uptimePercentage(string $window): ?float
     {
-        $rollups = $this->rollupsForWindow($window);
-
-        if ($rollups->isEmpty()) {
-            return null;
-        }
-
-        $total = (int) $rollups->sum('checks_total');
-
-        if ($total === 0) {
-            return null;
-        }
-
-        $failed = (int) $rollups->sum('checks_failed');
-
-        return round((1 - $failed / $total) * 100, 2);
+        return RollupStats::uptimePercentage($this->rollupsForWindow($window));
     }
 
     /** Average response time over the last 24 h from hourly rollups, or null. */
     public function avgResponseTimeDay(): ?int
     {
-        $rollups = $this->rollupsForWindow('day')->whereNotNull('avg_response_time_ms');
-        $weight = (int) $rollups->sum('checks_total');
-
-        if ($weight === 0) {
-            return null;
-        }
-
-        return (int) round($rollups->sum(fn (CheckRollup $r) => $r->avg_response_time_ms * $r->checks_total) / $weight);
+        return RollupStats::averageResponseTime($this->rollupsForWindow('day'));
     }
 
     /**
@@ -211,15 +191,9 @@ class Monitor extends Model
      */
     protected function rollupsForWindow(string $window): Collection
     {
-        [$period, $since] = match ($window) {
-            'day' => ['hour', now()->subDay()],
-            'week' => ['day', now()->subDays(7)],
-            'month' => ['day', now()->subDays(30)],
-        };
-
         return $this->rollups()
-            ->where('period', $period)
-            ->where('period_start', '>=', $since)
+            ->where('period', RollupStats::period($window))
+            ->where('period_start', '>=', RollupStats::since($window, now()))
             ->get(['checks_total', 'checks_failed', 'avg_response_time_ms']);
     }
 

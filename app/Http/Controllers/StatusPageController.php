@@ -2,13 +2,18 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\CheckRollup;
 use App\Models\Incident;
+use App\Models\MaintenanceWindow;
 use App\Models\Monitor;
 use App\Models\MonitorGroup;
+use App\Support\RollupStats;
 use Illuminate\Contracts\View\View;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection as SupportCollection;
 use Illuminate\Support\Facades\Cache;
 
 class StatusPageController extends Controller
@@ -62,24 +67,62 @@ class StatusPageController extends Controller
 
         $monitors = $group->monitors()->where('is_active', true)->orderBy('name')->get();
 
+        // Everything per-monitor is loaded in batches up front, so the number of
+        // queries is fixed no matter how many monitors the group has.
+        $rollups = $this->rollupsByMonitor($monitors, $generatedAt);
+        $maintenance = MaintenanceWindow::coveredMonitorIds($monitors, $generatedAt);
+
         return [
             'group' => ['name' => $group->name, 'slug' => $group->slug],
             'generated_at' => $generatedAt->toIso8601ZuluString(),
             'overall' => $this->overall($monitors),
-            'monitors' => $monitors->map(fn (Monitor $monitor) => [
-                'name' => $monitor->name,
-                'status' => $monitor->status,
-                'maintenance' => $monitor->isUnderMaintenance($generatedAt),
-                'last_checked_at' => $monitor->last_checked_at?->toIso8601ZuluString(),
-                'uptime' => [
-                    'day' => $monitor->uptimePercentage('day'),
-                    'week' => $monitor->uptimePercentage('week'),
-                    'month' => $monitor->uptimePercentage('month'),
-                ],
-                'avg_response_time_ms' => ['day' => $monitor->avgResponseTimeDay()],
-            ])->values()->all(),
+            'monitors' => $monitors->map(function (Monitor $monitor) use ($rollups, $maintenance, $generatedAt) {
+                $own = $rollups->get($monitor->id, collect());
+
+                return [
+                    'name' => $monitor->name,
+                    'status' => $monitor->status,
+                    'maintenance' => isset($maintenance[$monitor->id]),
+                    'last_checked_at' => $monitor->last_checked_at?->toIso8601ZuluString(),
+                    'uptime' => [
+                        'day' => RollupStats::uptimePercentage(RollupStats::inWindow($own, 'day', $generatedAt)),
+                        'week' => RollupStats::uptimePercentage(RollupStats::inWindow($own, 'week', $generatedAt)),
+                        'month' => RollupStats::uptimePercentage(RollupStats::inWindow($own, 'month', $generatedAt)),
+                    ],
+                    'avg_response_time_ms' => [
+                        'day' => RollupStats::averageResponseTime(RollupStats::inWindow($own, 'day', $generatedAt)),
+                    ],
+                ];
+            })->values()->all(),
             'incidents' => $this->recentIncidents($monitors, $generatedAt),
         ];
+    }
+
+    /**
+     * Every rollup any uptime window reads, for all monitors in one query
+     * (hourly rows for the last day, daily rows for the last 30 days).
+     *
+     * @param  Collection<int, Monitor>  $monitors
+     * @return SupportCollection<int, SupportCollection<int, CheckRollup>>
+     */
+    protected function rollupsByMonitor(Collection $monitors, Carbon $at): SupportCollection
+    {
+        if ($monitors->isEmpty()) {
+            return collect();
+        }
+
+        return CheckRollup::query()
+            ->whereIn('monitor_id', $monitors->modelKeys())
+            ->where(function (Builder $query) use ($at) {
+                foreach (array_keys(RollupStats::WINDOWS) as $window) {
+                    $query->orWhere(fn (Builder $q) => $q
+                        ->where('period', RollupStats::period($window))
+                        ->where('period_start', '>=', RollupStats::since($window, $at)));
+                }
+            })
+            ->get(['monitor_id', 'period', 'period_start', 'checks_total', 'checks_failed', 'avg_response_time_ms'])
+            ->groupBy('monitor_id')
+            ->map(fn ($rows) => $rows->toBase());
     }
 
     /**
@@ -104,10 +147,11 @@ class StatusPageController extends Controller
      */
     protected function recentIncidents(Collection $monitors, Carbon $generatedAt): array
     {
+        $names = $monitors->pluck('name', 'id');
+
         return Incident::query()
-            ->whereIn('monitor_id', $monitors->pluck('id'))
+            ->whereIn('monitor_id', $monitors->modelKeys())
             ->where('started_at', '>=', $generatedAt->copy()->subDays(14))
-            ->with('monitor')
             ->get()
             // Open incidents first, then newest by start time.
             ->sortByDesc(fn (Incident $incident) => [
@@ -115,7 +159,7 @@ class StatusPageController extends Controller
                 $incident->started_at->getTimestamp(),
             ])
             ->map(fn (Incident $incident) => [
-                'monitor' => $incident->monitor->name,
+                'monitor' => $names[$incident->monitor_id],
                 'status' => $incident->closed_at === null ? 'open' : 'resolved',
                 'started_at' => $incident->started_at->toIso8601ZuluString(),
                 'closed_at' => $incident->closed_at?->toIso8601ZuluString(),
