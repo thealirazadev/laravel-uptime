@@ -198,6 +198,35 @@ class Monitor extends Model
     }
 
     /**
+     * Keep scheduling and SSL state consistent with an operator's edit. Call
+     * after filling the new settings and before saving.
+     *
+     * - A new URL is a new target: the stored certificate expiry and its warning
+     *   watermark belong to the old host, so they are cleared (otherwise the
+     *   old certificate's watermark can suppress warnings for the new one), and
+     *   the monitor is checked on the next tick.
+     * - A new interval takes effect from the last check rather than after the
+     *   already-scheduled one, so shortening it from an hour to a minute does
+     *   not leave the monitor unchecked for up to an hour.
+     */
+    public function applySettingsChanges(): void
+    {
+        if ($this->isDirty('url')) {
+            $this->ssl_expires_at = null;
+            $this->ssl_checked_at = null;
+            $this->ssl_notified_days = null;
+            $this->next_check_at = now();
+
+            return;
+        }
+
+        if ($this->isDirty('interval_seconds') && $this->last_checked_at !== null) {
+            $next = $this->last_checked_at->copy()->addSeconds($this->interval_seconds);
+            $this->next_check_at = $next->isPast() ? now() : $next;
+        }
+    }
+
+    /**
      * The confirmation-threshold state machine. Called once per completed check,
      * inside the per-monitor overlap lock, so counters never interleave.
      *
