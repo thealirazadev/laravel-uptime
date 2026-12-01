@@ -23,6 +23,10 @@ return [
     'hourly_retention_days' => (int) env('UPTIME_HOURLY_RETENTION_DAYS', 90),
     'daily_retention_days' => (int) env('UPTIME_DAILY_RETENTION_DAYS', 365),
 
+    // Days a failed queue job (almost always an undeliverable alert) is kept
+    // in failed_jobs for inspection before the daily prune removes it.
+    'failed_job_retention_days' => (int) env('UPTIME_FAILED_JOB_RETENTION_DAYS', 7),
+
     // User agent sent on outbound HTTP checks and webhook deliveries.
     'http_user_agent' => (string) env('UPTIME_HTTP_USER_AGENT', 'laravel-uptime/1.0'),
 
