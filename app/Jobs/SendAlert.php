@@ -49,11 +49,31 @@ class SendAlert implements ShouldQueue
             // Re-throw with a message free of the channel URL/secret. The queue
             // worker logs the thrown exception on every failed attempt, so the
             // original (URL-bearing) exception must never escape this method.
-            $status = $e instanceof RequestException ? $e->response->status() : null;
+            $response = $e instanceof RequestException ? $e->response : null;
+            $status = $response?->status();
 
-            throw new RuntimeException(
+            $sanitized = new RuntimeException(
                 'Alert delivery failed'.($status ? " (HTTP {$status})" : '')." for channel #{$channel->id}."
             );
+
+            // A rejected request (bad URL, revoked webhook, invalid payload) will
+            // be rejected again: fail now so the timeline shows alert_failed
+            // immediately instead of after two pointless retries.
+            if ($status !== null && static::isPermanentFailure($status)) {
+                $this->fail($sanitized);
+
+                return;
+            }
+
+            // Rate limited: wait as long as the receiver asked before the next
+            // attempt, unless this was the last one.
+            if ($status === 429 && $this->attempts() < $this->tries) {
+                $this->release($this->retryDelay($response->header('Retry-After')));
+
+                return;
+            }
+
+            throw $sanitized;
         }
 
         $this->recordEvent('alert_sent', 'Alert sent via '.ucfirst($channel->type)." ({$channel->name}).");
@@ -77,6 +97,43 @@ class SendAlert implements ShouldQueue
             'event' => $this->payload->event,
             'reason' => $exception?->getMessage(),
         ]);
+    }
+
+    /** Longest Retry-After the job honours; a larger value is clamped to this. */
+    public const MAX_RETRY_AFTER_SECONDS = 3600;
+
+    /**
+     * True for HTTP statuses that retrying cannot fix: every 4xx except request
+     * timeout (408), conflict (409), too early (425) and rate limiting (429).
+     */
+    public static function isPermanentFailure(int $status): bool
+    {
+        return $status >= 400 && $status < 500 && ! in_array($status, [408, 409, 425, 429], true);
+    }
+
+    /**
+     * Seconds to wait before the next attempt after a 429: the receiver's
+     * Retry-After (delta-seconds or an HTTP date), clamped to one hour, or the
+     * job's own backoff for this attempt when the header is missing or invalid.
+     */
+    public function retryDelay(?string $retryAfter): int
+    {
+        $retryAfter = trim((string) $retryAfter);
+        $seconds = null;
+
+        if (ctype_digit($retryAfter)) {
+            $seconds = (int) $retryAfter;
+        } elseif ($retryAfter !== '' && ($timestamp = strtotime($retryAfter)) !== false) {
+            $seconds = $timestamp - now()->getTimestamp();
+        }
+
+        if ($seconds === null) {
+            $index = max(0, $this->attempts() - 1);
+
+            return $this->backoff[$index] ?? $this->backoff[array_key_last($this->backoff)];
+        }
+
+        return min(max($seconds, 1), static::MAX_RETRY_AFTER_SECONDS);
     }
 
     protected function senderFor(string $type): AlertSender

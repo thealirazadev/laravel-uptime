@@ -107,6 +107,10 @@ Rules:
 
 `POST` to the channel's configured URL. Timeout 10 s; retried per the `SendAlert` policy
 (3 tries, backoff 60 s / 300 s). A 2xx response is success; anything else is a failed attempt.
+A 4xx response other than 408, 409, 425 and 429 is treated as permanent: the alert fails at once
+without retries and the incident timeline records `alert_failed`. A 429 is retried after the
+response's `Retry-After` (seconds or an HTTP date, clamped to 1 s - 1 h), falling back to the
+backoff when the header is absent.
 
 Headers:
 
