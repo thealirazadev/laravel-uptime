@@ -1,9 +1,12 @@
 <?php
 
+use App\Console\Commands\PruneChecks;
 use App\Models\Check;
 use App\Models\CheckRollup;
 use App\Models\Monitor;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 
 use function Pest\Laravel\artisan;
 
@@ -125,4 +128,66 @@ it('prunes raw checks only in whole hours and hourly rollups only in whole days'
     expect(Check::find($inside->id))->not->toBeNull();
     expect(CheckRollup::find($oldHour->id))->toBeNull();
     expect(CheckRollup::find($keptHour->id))->not->toBeNull();
+});
+
+it('prunes a large backlog in bounded chunks rather than one statement', function () {
+    $monitor = Monitor::factory()->create();
+    $old = now()->subDays(30);
+    $rows = collect(range(1, 2 * PruneChecks::CHUNK_SIZE + 500))->map(fn () => [
+        'monitor_id' => $monitor->id,
+        'ok' => true,
+        'http_status' => 200,
+        'response_time_ms' => 100,
+        'checked_at' => $old,
+    ]);
+    $rows->chunk(500)->each(fn ($chunk) => DB::table('checks')->insert($chunk->all()));
+    $recent = Check::factory()->for($monitor)->create(['checked_at' => now()->subDay()]);
+
+    $deletes = [];
+    DB::listen(function ($query) use (&$deletes) {
+        if (str_starts_with(strtolower($query->sql), 'delete from "checks"')) {
+            $deletes[] = $query->sql;
+        }
+    });
+
+    artisan('uptime:prune')->assertExitCode(0);
+
+    expect(Check::count())->toBe(1);
+    expect(Check::find($recent->id))->not->toBeNull();
+    expect($deletes)->toHaveCount(3);
+    foreach ($deletes as $sql) {
+        expect($sql)->toContain('limit '.PruneChecks::CHUNK_SIZE);
+    }
+});
+
+it('prunes failed jobs older than the failed job retention window', function () {
+    config(['uptime.failed_job_retention_days' => 7]);
+    $failedJob = fn (string $uuid, $failedAt) => DB::table('failed_jobs')->insert([
+        'uuid' => $uuid,
+        'connection' => 'database',
+        'queue' => 'default',
+        'payload' => '{}',
+        'exception' => 'Alert delivery failed for channel #1.',
+        'failed_at' => $failedAt,
+    ]);
+    $failedJob('old-job', now()->subDays(8));
+    $failedJob('recent-job', now()->subDays(2));
+
+    artisan('uptime:prune')->assertExitCode(0);
+
+    expect(DB::table('failed_jobs')->pluck('uuid')->all())->toBe(['recent-job']);
+});
+
+it('prunes expired rows from the database cache store and keeps live ones', function () {
+    Carbon::setTestNow('2026-07-18 00:20:00');
+    $cache = Cache::store('database');
+    $cache->put('throttle:status:198.51.100.7', 1, 60);
+    $cache->put('status:public-group', 'payload', 3600);
+    $cache->forever('kept-forever', 'value');
+
+    Carbon::setTestNow('2026-07-18 00:25:00');
+    artisan('uptime:prune')->assertExitCode(0);
+
+    $keys = DB::table('cache')->pluck('key')->map(fn ($key) => str_replace($cache->getPrefix(), '', $key))->sort()->values()->all();
+    expect($keys)->toBe(['kept-forever', 'status:public-group']);
 });

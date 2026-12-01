@@ -92,7 +92,10 @@ Raw `checks` rows are the write-hot table and are never queried over long ranges
   `UPTIME_DAILY_RETENTION_DAYS` (default 365). Rollup always runs before prune in the same
   scheduled sequence, so nothing is deleted before it is aggregated. Prune cutoffs are aligned to
   rollup buckets (raw checks in whole hours, hourly rollups in whole days), so a re-run rollup
-  never sees a partly pruned bucket.
+  never sees a partly pruned bucket. The same prune drops failed queue jobs older than
+  `UPTIME_FAILED_JOB_RETENTION_DAYS` (default 7) and expired rows of any database cache store.
+  Every delete runs per monitor in chunks of 1,000 rows, so a large backlog never holds a long
+  table lock.
 - Uptime % is derived (`1 - checks_failed / checks_total`) at read time, never stored. Charts:
   last 24 h from hourly rollups, last 30/90 d from daily rollups. The current partial hour may be
   supplemented from raw checks on the monitor detail page only.
@@ -132,7 +135,7 @@ app/
 │   ├── DispatchDueChecks.php        # uptime:dispatch-checks (atomic claim)
 │   ├── DispatchSslChecks.php        # uptime:dispatch-ssl
 │   ├── RollupChecks.php             # uptime:rollup {hour|day}
-│   └── PruneChecks.php              # uptime:prune (raw + hourly retention)
+│   └── PruneChecks.php              # uptime:prune (retention, failed jobs, cache)
 ├── Http/
 │   ├── Controllers/
 │   │   ├── Auth/LoginController.php         # showLogin, login, logout
