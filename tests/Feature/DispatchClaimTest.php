@@ -3,6 +3,8 @@
 use App\Console\Commands\DispatchDueChecks;
 use App\Jobs\RunHttpCheck;
 use App\Models\Monitor;
+use Illuminate\Bus\UniqueLock;
+use Illuminate\Contracts\Cache\Repository as Cache;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Queue;
 
@@ -87,6 +89,10 @@ it('keeps a steady cadence when the scheduler tick starts late', function () {
 
     // ...yet the next slot stays on the monitor's own minute grid.
     expect($monitor->fresh()->next_check_at->format('H:i:s'))->toBe('12:01:00');
+
+    // The 12:00 check runs before the next tick, which frees the monitor's
+    // pending-check slot just as a worker finishing the job would.
+    (new UniqueLock(app(Cache::class)))->release(new RunHttpCheck($monitor->id));
 
     // So the next tick, which this time starts promptly, still finds it due.
     Carbon::setTestNow('2026-07-18 12:01:00.200');
