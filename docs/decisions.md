@@ -74,6 +74,12 @@ Edge case: the consecutive success and failure counters saturate at the threshol
 affect no transition, and letting them grow would eventually overflow the `unsignedSmallInteger`
 column on a long-lived monitor.
 
+Edge case: a streak only counts checks of one target in one stretch of activity. Resuming a paused
+monitor, or pointing it at a new URL, resets both counters and `first_failed_at`
+(`Monitor::applySettingsChanges`). Before this, a monitor paused one failure short of the threshold
+went down on the first failure after it was resumed, weeks later, and its incident was dated from
+the failure before the pause. Status and any open incident are kept; the next streak decides them.
+
 ## 6. Alert delivery is retried, isolated, and never leaks secrets
 
 Each channel gets its own `SendAlert` job (`tries` 3, backoff 60 and 300 seconds), so one failing

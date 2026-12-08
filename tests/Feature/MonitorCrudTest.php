@@ -5,6 +5,7 @@ use App\Models\Check;
 use App\Models\Incident;
 use App\Models\Monitor;
 use App\Models\User;
+use App\Support\CheckOutcome;
 use Illuminate\Support\Facades\Queue;
 
 use function Pest\Laravel\actingAs;
@@ -260,4 +261,64 @@ it('applies a longer interval from the last check too', function () {
     ]))->assertRedirect();
 
     expect($monitor->fresh()->next_check_at->equalTo(now()->addSeconds(880)))->toBeTrue();
+});
+
+it('starts a fresh failure streak when a paused monitor is resumed', function () {
+    Queue::fake();
+    $this->freezeSecond();
+    $monitor = Monitor::factory()->create([
+        'url' => 'https://client-a.example',
+        'confirmation_threshold' => 2,
+        'status' => 'up',
+        'is_active' => false,
+        'consecutive_failures' => 1,
+        'first_failed_at' => now()->subDays(10),
+        'last_error' => 'timeout',
+    ]);
+
+    put("/monitors/{$monitor->id}", validMonitorPayload(['is_active' => '1']))->assertRedirect();
+
+    $monitor->refresh();
+    expect($monitor->consecutive_failures)->toBe(0);
+    expect($monitor->first_failed_at)->toBeNull();
+
+    // One failure after resuming is the start of a new streak, not the end of the old one.
+    $monitor->applyCheckResult(CheckOutcome::failure('timeout'));
+    expect($monitor->status)->toBe('up');
+    expect(Incident::count())->toBe(0);
+
+    $monitor->applyCheckResult(CheckOutcome::failure('timeout'));
+    expect($monitor->status)->toBe('down');
+    expect(Incident::sole()->started_at->equalTo(now()))->toBeTrue();
+});
+
+it('starts a fresh streak when the monitor is pointed at a new url', function () {
+    Queue::fake();
+    $monitor = Monitor::factory()->create([
+        'url' => 'https://old.example',
+        'confirmation_threshold' => 2,
+        'status' => 'up',
+        'consecutive_failures' => 1,
+        'first_failed_at' => now()->subMinutes(5),
+    ]);
+
+    put("/monitors/{$monitor->id}", validMonitorPayload(['url' => 'https://new.example', 'is_active' => '1']))
+        ->assertRedirect();
+
+    $monitor->refresh();
+    expect($monitor->consecutive_failures)->toBe(0);
+    expect($monitor->first_failed_at)->toBeNull();
+});
+
+it('keeps the streak when an active monitor is edited without a new url', function () {
+    $monitor = Monitor::factory()->create([
+        'url' => 'https://client-a.example',
+        'confirmation_threshold' => 2,
+        'consecutive_failures' => 1,
+        'first_failed_at' => now()->subMinutes(5),
+    ]);
+
+    put("/monitors/{$monitor->id}", validMonitorPayload(['name' => 'Renamed', 'is_active' => '1']))->assertRedirect();
+
+    expect($monitor->fresh()->consecutive_failures)->toBe(1);
 });

@@ -209,9 +209,23 @@ class Monitor extends Model
      * - A new interval takes effect from the last check rather than after the
      *   already-scheduled one, so shortening it from an hour to a minute does
      *   not leave the monitor unchecked for up to an hour.
+     * - A new URL, or resuming a paused monitor, starts the confirmation
+     *   streaks over. Failures counted against the old target, or before a
+     *   pause that may have lasted weeks, are not evidence about the next
+     *   check: kept, one new failure could confirm an outage at once and date
+     *   its incident from the stale first failure. Status and any open
+     *   incident are left alone; the next streak decides them.
      */
     public function applySettingsChanges(): void
     {
+        $resumed = $this->isDirty('is_active') && $this->is_active && ! $this->getOriginal('is_active');
+
+        if ($resumed || $this->isDirty('url')) {
+            $this->consecutive_failures = 0;
+            $this->consecutive_successes = 0;
+            $this->first_failed_at = null;
+        }
+
         if ($this->isDirty('url')) {
             $this->ssl_expires_at = null;
             $this->ssl_checked_at = null;
