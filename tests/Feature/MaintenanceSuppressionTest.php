@@ -9,6 +9,8 @@ use App\Models\MonitorGroup;
 use App\Support\CheckOutcome;
 use Illuminate\Support\Facades\Queue;
 
+use function Pest\Laravel\travel;
+
 beforeEach(function () {
     Queue::fake();
 });
@@ -106,4 +108,48 @@ it('suppresses a monitor covered through its group', function () {
 
     expect(Incident::count())->toBe(0);
     Queue::assertNothingPushed();
+});
+
+it('dates an outage confirmed after a window from after the window, not from inside it', function () {
+    $monitor = Monitor::factory()->create(['confirmation_threshold' => 3, 'status' => 'up']);
+    $window = MaintenanceWindow::factory()->create([
+        'starts_at' => now()->subMinute(),
+        'ends_at' => now()->addHours(2),
+    ]);
+    $window->monitors()->attach($monitor->id);
+
+    // Planned downtime: the site is down for the whole window, as expected.
+    $monitor->applyCheckResult(mwFail());
+    travel(1)->hour();
+    $monitor->applyCheckResult(mwFail());
+
+    // The work overruns the window by a little and the failures continue.
+    travel(70)->minutes();
+    $firstUnplanned = now()->toImmutable();
+    $monitor->applyCheckResult(mwFail());
+    travel(1)->minute();
+    $monitor->applyCheckResult(mwFail());
+
+    // The incident (and the public status page and alert built from it) must
+    // not count the planned window as part of the outage.
+    expect(Incident::sole()->started_at->getTimestamp())->toBe($firstUnplanned->getTimestamp());
+});
+
+it('keeps the start of an outage that began before the window', function () {
+    $monitor = Monitor::factory()->create(['confirmation_threshold' => 3, 'status' => 'up']);
+
+    $monitor->applyCheckResult(mwFail());
+    $began = now()->toImmutable();
+
+    travel(1)->minute();
+    MaintenanceWindow::factory()->create([
+        'starts_at' => now()->subSecond(),
+        'ends_at' => now()->addMinutes(30),
+    ])->monitors()->attach($monitor->id);
+    $monitor->applyCheckResult(mwFail());
+
+    travel(40)->minutes();
+    $monitor->applyCheckResult(mwFail());
+
+    expect(Incident::sole()->started_at->getTimestamp())->toBe($began->getTimestamp());
 });

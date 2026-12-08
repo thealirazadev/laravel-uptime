@@ -291,9 +291,14 @@ class Monitor extends Model
             $this->consecutive_successes = 0;
             $this->last_error = $outcome->error;
 
-            if ($this->consecutive_failures === 1) {
-                // Remember when the failing streak began; this becomes the
-                // incident's started_at, not the moment it was confirmed.
+            // Remember when the failing streak began; this becomes the
+            // incident's started_at, not the moment it was confirmed. A failure
+            // inside a maintenance window does not start the clock: that
+            // downtime was planned, and the counters saturate through the
+            // window, so otherwise an overrun opened an incident dated from
+            // the start of the window. An outage that began before the window
+            // keeps its start.
+            if ($this->first_failed_at === null && ! $suppressed) {
                 $this->first_failed_at = now();
             }
 

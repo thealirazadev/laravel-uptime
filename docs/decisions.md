@@ -143,7 +143,9 @@ the up transition, so no incident opens or closes and no alert fires. Suppressin
 as failure means a monitor that was already down keeps its incident through the window instead of
 emitting a recovery alert mid-maintenance. Because the counters keep saturating, the first
 qualifying check after the window ends transitions immediately and alerting resumes with no manual
-step. A window has one start and one end; recurrence is a free-text note rather than a scheduling
+step. A failure inside the window does not mark the start of a failing streak, so an outage
+confirmed just after the window is dated from its first failure after the window, not from the
+planned downtime; one that began before the window keeps its earlier start. A window has one start and one end; recurrence is a free-text note rather than a scheduling
 engine. Times are stored and entered in UTC, like the rest of the app.
 
 ## 10. Public status pages share one cached builder and leak nothing
