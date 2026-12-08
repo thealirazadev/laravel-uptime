@@ -146,6 +146,11 @@ class RunHttpCheck implements ShouldBeUnique, ShouldQueue
         $url = $monitor->url;
         $start = hrtime(true);
 
+        // A monitor that expects a 3xx is watching the redirect itself (an
+        // http -> https hop, a moved page). Following it would judge the page
+        // behind it, whose status can never be the expected 3xx.
+        $followRedirects = $monitor->expected_status < 300 || $monitor->expected_status > 399;
+
         // Redirects are followed here rather than by the HTTP client so that each
         // hop gets its own capped sink: only the final response's body is
         // scanned, and the client never shares (and closes) one sink across hops.
@@ -168,7 +173,7 @@ class RunHttpCheck implements ShouldBeUnique, ShouldQueue
                 return CheckOutcome::failure('connection_failed');
             }
 
-            $next = $this->redirectTarget($url, $response);
+            $next = $followRedirects ? $this->redirectTarget($url, $response) : null;
 
             if ($next === null) {
                 break;

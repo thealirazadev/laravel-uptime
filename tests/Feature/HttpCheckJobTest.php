@@ -220,6 +220,29 @@ it('follows a redirect and evaluates the final response', function () {
     expect($check->http_status)->toBe(200);
 });
 
+it('checks the redirect itself when the monitor expects a redirect status', function (int $expected, int $served, bool $ok) {
+    // A monitor that watches an http -> https redirect expects the 301; the
+    // page behind it is not what it describes.
+    Http::fake([
+        'http://redirect.example/*' => Http::response('', $served, ['Location' => 'https://redirect.example/']),
+        'https://redirect.example/*' => Http::response('OK', 200),
+    ]);
+    $monitor = Monitor::factory()->create([
+        'url' => 'http://redirect.example/',
+        'expected_status' => $expected,
+    ]);
+
+    runCheck($monitor);
+
+    $check = $monitor->checks()->sole();
+    expect($check->ok)->toBe($ok)
+        ->and($check->http_status)->toBe($served);
+    Http::assertSentCount(1);
+})->with([
+    'redirect as expected' => [301, 301, true],
+    'different redirect' => [301, 302, false],
+]);
+
 it('turns an over-long redirect chain into a failed check, not a job error', function () {
     // Every hop 301s onward, so the redirect cap is exceeded; the resulting
     // Guzzle exception must be caught and recorded as a failed check.

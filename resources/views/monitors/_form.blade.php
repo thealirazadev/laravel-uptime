@@ -66,9 +66,10 @@
 
 <div class="field @error('expected_status') field-error @enderror">
     <label for="expected_status">Expected HTTP status</label>
+    <p class="hint" id="expected_status-hint">Redirects are followed, except when this is a 3xx: then the redirect itself is checked.</p>
     <input id="expected_status" type="number" name="expected_status" min="100" max="599"
            value="{{ old('expected_status', $monitor->expected_status ?? 200) }}"
-           @error('expected_status') aria-describedby="status-error" @enderror>
+           aria-describedby="expected_status-hint @error('expected_status') status-error @enderror">
     @error('expected_status')
         <p class="error-message" id="status-error">{{ $message }}</p>
     @enderror

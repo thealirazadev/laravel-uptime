@@ -108,7 +108,9 @@ Raw `checks` rows are the write-hot table and are never queried over long ranges
 ## Check semantics
 
 - Request: `GET` via Laravel's HTTP client, `timeout_seconds` (1-30, default 10), redirects
-  followed (max 5), user agent from `UPTIME_HTTP_USER_AGENT`. TLS verification on.
+  followed (max 5), user agent from `UPTIME_HTTP_USER_AGENT`. TLS verification on. A monitor
+  whose `expected_status` is a 3xx follows no redirect: the first response is final, so it can
+  watch a redirect itself (an http to https hop, a moved page).
 - A check is **ok** when the final HTTP status equals `expected_status` (default 200) AND, if
   `expected_keyword` is set, the first 256 KB of the final response's body contains it
   (case-insensitive).
