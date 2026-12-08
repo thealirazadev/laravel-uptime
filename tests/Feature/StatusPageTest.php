@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\CheckRollup;
+use App\Models\Incident;
 use App\Models\Monitor;
 use App\Models\MonitorGroup;
 use Illuminate\Support\Facades\Cache;
@@ -165,4 +166,22 @@ it('caches the status payload for about a minute', function () {
     // Once the cache expires (simulated by clearing it), fresh data is served.
     Cache::flush();
     get('/status/cached/json')->assertJsonPath('data.overall', 'down');
+});
+
+it('keeps an ongoing incident listed after it passes the 14 day window', function () {
+    $group = MonitorGroup::factory()->create(['slug' => 'long-outage']);
+    $monitor = Monitor::factory()->down()->create(['name' => 'Legacy API', 'monitor_group_id' => $group->id]);
+    Incident::factory()->for($monitor)->create(['started_at' => now()->subDays(20)]);
+    Incident::factory()->for($monitor)->resolved()->create([
+        'started_at' => now()->subDays(30),
+        'closed_at' => now()->subDays(29),
+    ]);
+
+    $incidents = get('/status/long-outage/json')->assertOk()->json('data.incidents');
+
+    // The monitor still reads down, so the page must still say why; a resolved
+    // incident that old stays out.
+    expect($incidents)->toHaveCount(1)
+        ->and($incidents[0]['status'])->toBe('open')
+        ->and($incidents[0]['duration_seconds'])->toBeGreaterThanOrEqual(20 * 86400);
 });

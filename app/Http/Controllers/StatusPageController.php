@@ -151,7 +151,11 @@ class StatusPageController extends Controller
 
         return Incident::query()
             ->whereIn('monitor_id', $monitors->modelKeys())
-            ->where('started_at', '>=', $generatedAt->copy()->subDays(14))
+            // An incident still open stays listed however long ago it began:
+            // the monitor still reads down, and the page has to say why.
+            ->where(fn (Builder $query) => $query
+                ->where('started_at', '>=', $generatedAt->copy()->subDays(14))
+                ->orWhereNull('closed_at'))
             ->get()
             // Open incidents first, then newest by start time.
             ->sortByDesc(fn (Incident $incident) => [

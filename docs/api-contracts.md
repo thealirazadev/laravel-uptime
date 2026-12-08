@@ -96,7 +96,7 @@ Rules:
 - `uptime` windows: `day` = last 24 h (hourly rollups), `week` = 7 d, `month` = 30 d (daily
   rollups). `null` when the window has no rollup data yet.
 - `incidents` lists incidents that started within the last 14 days for the group's monitors,
-  newest first, open first. `duration_seconds` for open incidents is measured to `generated_at`.
+  plus any still open however long ago it started, newest first, open first. `duration_seconds` for open incidents is measured to `generated_at`.
 - Errors: `404 not_found` (unknown/non-public slug), `429 rate_limited`, `500 server_error`.
 
 ---
