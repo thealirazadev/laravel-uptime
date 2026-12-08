@@ -5,10 +5,13 @@ use Illuminate\Support\Facades\Schedule;
 // Every minute, claim due monitors and dispatch their checks. onOneServer keeps
 // multi-server cron from double-dispatching; withoutOverlapping stops a slow tick
 // from stacking on the next one. The per-row atomic claim is the real guarantee.
+// The overlap mutex expires after 5 minutes instead of the default 24 hours: a
+// tick killed mid-run (deploy, out of memory) never releases it, and every check
+// would stop until it expired.
 Schedule::command('uptime:dispatch-checks')
     ->everyMinute()
     ->onOneServer()
-    ->withoutOverlapping();
+    ->withoutOverlapping(5);
 
 // Daily SSL expiry sweep for active https monitors.
 Schedule::command('uptime:dispatch-ssl')

@@ -21,6 +21,9 @@ then claims each with a conditional
 nothing. No transaction spans rows and no lock is taken, and the statement behaves the same on
 SQLite and MySQL. The scheduler entry adds `onOneServer()` and `withoutOverlapping()` so a
 multi-server cron or a slow tick does not stack up, but the per-row claim is the real guarantee.
+The overlap mutex expires after 5 minutes rather than Laravel's default 24 hours: a tick that is
+killed mid-run never releases it, and until it expired every check stopped. A tick still running
+after 5 minutes is harmless, because the per-row claim keeps a second tick from double-dispatching.
 
 The job adds a second layer: `WithoutOverlapping($monitorId)` with `dontRelease()`, so a duplicate
 job for a monitor that is already being checked is dropped rather than requeued. Either layer alone
