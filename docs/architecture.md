@@ -400,7 +400,7 @@ and a supervised `queue:work` process (1..n).
 | `QUEUE_CONNECTION` | `database`. |
 | `CACHE_STORE` | `database` (locks live here). |
 | `SESSION_DRIVER` | `database`. |
-| `MAIL_MAILER`, `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_ENCRYPTION`, `MAIL_FROM_ADDRESS`, `MAIL_FROM_NAME` | SMTP for mail alerts. |
+| `MAIL_MAILER`, `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_SCHEME`, `MAIL_FROM_ADDRESS`, `MAIL_FROM_NAME` | SMTP for mail alerts. |
 | `UPTIME_SSL_WARN_DAYS` | CSV thresholds, default `30,14,7`. |
 | `UPTIME_RAW_RETENTION_DAYS` | Raw check retention, default 7. |
 | `UPTIME_HOURLY_RETENTION_DAYS` | Hourly rollup retention, default 90. |
