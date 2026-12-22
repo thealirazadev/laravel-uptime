@@ -50,7 +50,8 @@ return [
             'driver' => 'beanstalkd',
             'host' => env('BEANSTALKD_QUEUE_HOST', 'localhost'),
             'queue' => env('BEANSTALKD_QUEUE', 'default'),
-            'retry_after' => (int) env('BEANSTALKD_QUEUE_RETRY_AFTER', 90),
+            // Above RunHttpCheck::$timeout (195 s), as for the database queue.
+            'retry_after' => (int) env('BEANSTALKD_QUEUE_RETRY_AFTER', 240),
             'block_for' => 0,
             'after_commit' => false,
         ],
@@ -70,7 +71,8 @@ return [
             'driver' => 'redis',
             'connection' => env('REDIS_QUEUE_CONNECTION', 'default'),
             'queue' => env('REDIS_QUEUE', 'default'),
-            'retry_after' => (int) env('REDIS_QUEUE_RETRY_AFTER', 90),
+            // Above RunHttpCheck::$timeout (195 s), as for the database queue.
+            'retry_after' => (int) env('REDIS_QUEUE_RETRY_AFTER', 240),
             'block_for' => null,
             'after_commit' => false,
         ],

@@ -57,9 +57,10 @@ it('gives the worker enough time for the slowest possible check', function () {
     expect($job->timeout)->toBeLessThanOrEqual(RunHttpCheck::lockSeconds());
 });
 
-it('does not redeliver a check that is still running', function () {
-    // A job still running past retry_after is handed to another worker, so the
-    // database queue must wait longer than the check job's own timeout.
-    expect(config('queue.connections.database.retry_after'))
+it('does not redeliver a check that is still running', function (string $connection) {
+    // A job still running past retry_after is handed to another worker, so
+    // every queue that redelivers on a timer must wait longer than the check
+    // job's own timeout. Redis is optional, not excluded, so it counts too.
+    expect(config("queue.connections.{$connection}.retry_after"))
         ->toBeGreaterThan((new RunHttpCheck(1))->timeout);
-});
+})->with(['database', 'redis', 'beanstalkd']);
