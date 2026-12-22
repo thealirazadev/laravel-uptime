@@ -48,6 +48,21 @@ it('passes when the expected keyword is present (case-insensitive)', function ()
     expect($monitor->checks()->sole()->ok)->toBeTrue();
 });
 
+it('matches a non-ASCII keyword case-insensitively too', function () {
+    Http::fake([
+        'de.example/*' => Http::response('<h1>ÜBERSICHT</h1>', 200),
+        'fr.example/*' => Http::response('<h1>ÉTAT DU SERVICE</h1>', 200),
+    ]);
+    $german = Monitor::factory()->create(['url' => 'https://de.example/', 'expected_keyword' => 'übersicht']);
+    $french = Monitor::factory()->create(['url' => 'https://fr.example/', 'expected_keyword' => 'État du service']);
+
+    runCheck($german);
+    runCheck($french);
+
+    expect($german->checks()->sole()->ok)->toBeTrue();
+    expect($french->checks()->sole()->ok)->toBeTrue();
+});
+
 it('fails when the expected keyword is missing', function () {
     Http::fake(['*' => Http::response('<h1>Nope</h1>', 200)]);
     $monitor = Monitor::factory()->create(['expected_keyword' => 'Welcome']);

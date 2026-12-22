@@ -198,7 +198,7 @@ class RunHttpCheck implements ShouldBeUnique, ShouldQueue
             }
 
             if ($monitor->expected_keyword !== null
-                && stripos($body->contents(), $monitor->expected_keyword) === false) {
+                && ! static::containsKeyword($body->contents(), $monitor->expected_keyword)) {
                 return CheckOutcome::failure('keyword_missing', $status, $elapsedMs);
             }
 
@@ -206,6 +206,21 @@ class RunHttpCheck implements ShouldBeUnique, ShouldQueue
         } finally {
             $body->close();
         }
+    }
+
+    /**
+     * Case-insensitive keyword match. stripos() only folds ASCII letters, so a
+     * keyword such as "übersicht" never matched "ÜBERSICHT"; a keyword with
+     * any other character is compared as UTF-8 instead. Bytes that are not
+     * valid UTF-8 (a legacy charset) cannot match it, but are no error.
+     */
+    protected static function containsKeyword(string $haystack, string $keyword): bool
+    {
+        if (mb_check_encoding($keyword, 'ASCII')) {
+            return stripos($haystack, $keyword) !== false;
+        }
+
+        return mb_stripos($haystack, $keyword, 0, 'UTF-8') !== false;
     }
 
     /** One request with redirects disabled, streaming the body into the capped sink. */
