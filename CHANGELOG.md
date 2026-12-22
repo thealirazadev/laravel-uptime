@@ -56,6 +56,10 @@ functionality that currently exists.
   the check job's 195 s timeout, as the database queue's already did.
 - **Slack alerts escape monitor names and URLs.** `<`, `>` and `&` are escaped, so a name such as
   `Shop <!channel>` no longer pings the channel.
+- **Non-ASCII keywords match case-insensitively.** A keyword such as `übersicht` now matches
+  `ÜBERSICHT`; only ASCII letters were folded before.
+- **Detail pages say Never and Ongoing again.** An unchecked monitor showed "Last checked: UTC"
+  and an open incident "Resolved: UTC".
 - **Retention no longer corrupts old rollups.** `uptime:prune` cuts raw checks at the start of an
   hour and hourly rollups at the start of a day, so a later rollup run cannot overwrite a complete
   hourly or daily figure with a partly pruned one. Data is kept up to one hour or one day past the
