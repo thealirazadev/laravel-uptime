@@ -12,7 +12,9 @@ return new class extends Migration
             $table->id();
             $table->foreignId('maintenance_window_id')->constrained('maintenance_windows')->cascadeOnDelete();
             $table->foreignId('monitor_id')->constrained('monitors')->cascadeOnDelete();
-            $table->unique(['maintenance_window_id', 'monitor_id']);
+            // Named explicitly: the generated name runs past MySQL's 64-character
+            // identifier limit and the migration fails there.
+            $table->unique(['maintenance_window_id', 'monitor_id'], 'mw_monitor_window_monitor_unique');
         });
     }
 
