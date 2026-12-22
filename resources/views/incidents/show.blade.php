@@ -21,7 +21,7 @@
             </div>
             <div class="stat">
                 <div class="label">Resolved</div>
-                <div class="value" style="font-size:1rem">{{ $incident->closed_at?->format('Y-m-d H:i:s').' UTC' ?? 'Ongoing' }}</div>
+                <div class="value" style="font-size:1rem">{{ $incident->closed_at ? $incident->closed_at->format('Y-m-d H:i:s').' UTC' : 'Ongoing' }}</div>
             </div>
             @if ($incident->summary)
                 <div class="stat">

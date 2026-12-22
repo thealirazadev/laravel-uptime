@@ -66,3 +66,15 @@ it('renders an incident timeline', function () {
         ->assertSee('Incident opened')
         ->assertSee('Monitor recovered');
 });
+
+it('calls an open incident ongoing and a closed one by its end time', function () {
+    $monitor = Monitor::factory()->create();
+    $open = Incident::factory()->for($monitor)->create(['closed_at' => null]);
+    $closed = Incident::factory()->for($monitor)->create([
+        'started_at' => '2026-07-18 09:00:00',
+        'closed_at' => '2026-07-18 09:41:00',
+    ]);
+
+    get("/incidents/{$open->id}")->assertOk()->assertSeeInOrder(['Resolved', 'Ongoing']);
+    get("/incidents/{$closed->id}")->assertOk()->assertSeeInOrder(['Resolved', '2026-07-18 09:41:00 UTC']);
+});

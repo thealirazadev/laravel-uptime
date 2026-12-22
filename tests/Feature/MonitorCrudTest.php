@@ -322,3 +322,11 @@ it('keeps the streak when an active monitor is edited without a new url', functi
 
     expect($monitor->fresh()->consecutive_failures)->toBe(1);
 });
+
+it('says never for a monitor that has not been checked yet', function () {
+    $fresh = Monitor::factory()->create(['last_checked_at' => null]);
+    $checked = Monitor::factory()->create(['last_checked_at' => '2026-07-18 09:41:00']);
+
+    get("/monitors/{$fresh->id}")->assertOk()->assertSeeInOrder(['Last checked', 'Never']);
+    get("/monitors/{$checked->id}")->assertOk()->assertSee('2026-07-18 09:41:00 UTC');
+});

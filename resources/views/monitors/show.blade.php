@@ -29,7 +29,7 @@
             </div>
             <div class="stat">
                 <div class="label">Last checked</div>
-                <div class="value" style="font-size:1rem">{{ $monitor->last_checked_at?->format('Y-m-d H:i:s').' UTC' ?? 'Never' }}</div>
+                <div class="value" style="font-size:1rem">{{ $monitor->last_checked_at ? $monitor->last_checked_at->format('Y-m-d H:i:s').' UTC' : 'Never' }}</div>
             </div>
             @if ($monitor->last_error)
                 <div class="stat">
