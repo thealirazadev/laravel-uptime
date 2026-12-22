@@ -101,6 +101,38 @@ it('discards a check of the old URL when the monitor is re-pointed while it runs
     Queue::assertNotPushed(SendAlert::class);
 });
 
+it('discards a verdict made against expectations edited while the check ran', function () {
+    // The target answers 503 and the operator, seeing that is now expected,
+    // changes the expected status mid-check. The result was judged against the
+    // old 200 and must not count as a failure, let alone open an incident.
+    $monitor = monitorAboutToGoDown(['expected_status' => 200]);
+    failWhileInFlight(fn () => Monitor::whereKey($monitor->id)->update(['expected_status' => 503]));
+
+    (new RunHttpCheck($monitor->id))->handle();
+
+    $monitor->refresh();
+    expect($monitor->status)->toBe('up');
+    expect($monitor->consecutive_failures)->toBe(0);
+    expect($monitor->checks()->count())->toBe(0);
+    expect($monitor->incidents()->count())->toBe(0);
+    Queue::assertNotPushed(SendAlert::class);
+});
+
+it('discards a verdict made against a keyword edited while the check ran', function () {
+    $monitor = monitorAboutToGoDown(['expected_keyword' => 'Welcome']);
+    Http::fake(function () use ($monitor) {
+        Monitor::whereKey($monitor->id)->update(['expected_keyword' => 'Maintenance']);
+
+        return Http::response('Maintenance until 10:00', 200);
+    });
+
+    (new RunHttpCheck($monitor->id))->handle();
+
+    expect($monitor->fresh()->checks()->count())->toBe(0);
+    expect($monitor->incidents()->count())->toBe(0);
+    Queue::assertNotPushed(SendAlert::class);
+});
+
 it('applies the result to settings edited while the check ran', function () {
     // Raising the confirmation threshold mid-check must count: one failure is
     // no longer enough to open an incident.

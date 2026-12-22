@@ -104,9 +104,10 @@ class RunHttpCheck implements ShouldBeUnique, ShouldQueue
 
         $outcome = $this->performCheck($monitor);
 
-        // The request can run for minutes. If the monitor was paused, deleted or
-        // pointed at another URL meanwhile, this result no longer describes it:
-        // drop it rather than record it, open an incident or alert.
+        // The request can run for minutes. If the monitor was paused, deleted,
+        // pointed at another URL or given another expected status or keyword
+        // meanwhile, this verdict no longer describes it: drop it rather than
+        // record it, open an incident or alert.
         $current = $monitor->applyToCurrent(function (Monitor $current) use ($outcome): void {
             $current->checks()->create([
                 'ok' => $outcome->ok,
@@ -117,7 +118,7 @@ class RunHttpCheck implements ShouldBeUnique, ShouldQueue
             ]);
 
             $current->applyCheckResult($outcome);
-        });
+        }, ['url', 'expected_status', 'expected_keyword']);
 
         if ($current === null) {
             Log::info('check.discarded', ['monitor_id' => $monitor->id]);

@@ -60,6 +60,9 @@ functionality that currently exists.
   `ÜBERSICHT`; only ASCII letters were folded before.
 - **Detail pages say Never and Ongoing again.** An unchecked monitor showed "Last checked: UTC"
   and an open incident "Resolved: UTC".
+- **Edited expectations void an in-flight verdict.** A check still running when the expected
+  status or keyword is changed is now discarded, like one whose URL changed, instead of counting
+  a failure judged against the old expectation (which could open an incident and alert).
 - **Retention no longer corrupts old rollups.** `uptime:prune` cuts raw checks at the start of an
   hour and hourly rollups at the start of a day, so a later rollup run cannot overwrite a complete
   hourly or daily figure with a partly pruned one. Data is kept up to one hour or one day past the

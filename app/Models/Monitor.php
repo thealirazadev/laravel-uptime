@@ -324,19 +324,29 @@ class Monitor extends Model
      * The row is re-read under a row lock for the length of a transaction, so a
      * pause that lands while the result is being applied waits for it rather
      * than racing it. The callback runs only when the row still exists, is still
-     * active and still points at the URL that was probed. Returns the current
-     * monitor after the callback ran, or null when the result was discarded.
+     * active and still has the probed copy's value for every attribute in
+     * $unchanged (by default the URL; an HTTP check also passes the expected
+     * status and keyword, since its verdict was judged against them). Returns
+     * the current monitor after the callback ran, or null when the result was
+     * discarded.
      *
      * @param  callable(self): void  $apply
+     * @param  list<string>  $unchanged
      */
-    public function applyToCurrent(callable $apply): ?self
+    public function applyToCurrent(callable $apply, array $unchanged = ['url']): ?self
     {
-        return DB::transaction(function () use ($apply): ?self {
+        return DB::transaction(function () use ($apply, $unchanged): ?self {
             /** @var self|null $current */
             $current = static::query()->lockForUpdate()->find($this->getKey());
 
-            if ($current === null || ! $current->is_active || $current->url !== $this->url) {
+            if ($current === null || ! $current->is_active) {
                 return null;
+            }
+
+            foreach ($unchanged as $attribute) {
+                if ($current->getAttribute($attribute) !== $this->getAttribute($attribute)) {
+                    return null;
+                }
             }
 
             $apply($current);
