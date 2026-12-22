@@ -49,6 +49,13 @@ functionality that currently exists.
 
 ### Fixed
 
+- **Migrations run on MySQL.** The maintenance window pivot tables' unique indexes now have
+  short explicit names; Laravel's generated names ran past MySQL's 64-character limit, so
+  `php artisan migrate` failed on a fresh MySQL 8 install. CI now runs the suite on MySQL 8 too.
+- **No early redelivery on Redis or beanstalkd.** Their `retry_after` now defaults to 240 s, above
+  the check job's 195 s timeout, as the database queue's already did.
+- **Slack alerts escape monitor names and URLs.** `<`, `>` and `&` are escaped, so a name such as
+  `Shop <!channel>` no longer pings the channel.
 - **Retention no longer corrupts old rollups.** `uptime:prune` cuts raw checks at the start of an
   hour and hourly rollups at the start of a day, so a later rollup run cannot overwrite a complete
   hourly or daily figure with a partly pruned one. Data is kept up to one hour or one day past the
