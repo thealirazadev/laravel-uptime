@@ -17,14 +17,17 @@ class SlackSender implements AlertSender
 
     protected function text(AlertPayload $payload): string
     {
-        $monitor = $payload->monitor;
+        $monitor = array_map(
+            fn ($value) => is_string($value) ? $this->escape($value) : $value,
+            $payload->monitor,
+        );
 
         return match ($payload->event) {
             'incident.opened' => sprintf(
                 'DOWN: %s (%s) — %s. Since %s.',
                 $monitor['name'],
                 $monitor['url'],
-                $payload->incident['summary'] ?? 'check failed',
+                $this->escape($payload->incident['summary'] ?? 'check failed'),
                 $payload->startedAtHuman(),
             ),
             'incident.closed' => sprintf(
@@ -41,5 +44,16 @@ class SlackSender implements AlertSender
             ),
             default => 'Test alert from laravel-uptime.',
         };
+    }
+
+    /**
+     * Slack reads <...> in message text as a link or a mention (<!channel>)
+     * and & as the start of an entity, and asks senders to escape all three.
+     * Monitor names and URLs are operator input, so they are escaped before
+     * they go into the text.
+     */
+    protected function escape(string $value): string
+    {
+        return str_replace(['&', '<', '>'], ['&amp;', '&lt;', '&gt;'], $value);
     }
 }

@@ -35,6 +35,32 @@ it('sends a slack down message with name, url, and summary', function () {
     Carbon::setTestNow();
 });
 
+it('escapes slack control characters in monitor names and urls', function () {
+    Http::fake();
+
+    $channel = AlertChannel::factory()->create([
+        'type' => 'slack',
+        'config' => ['webhook_url' => 'https://hooks.slack.com/services/x'],
+    ]);
+    // Slack reads <...> as a link or mention and & as the start of an entity,
+    // so a name like this would ping the channel or swallow text unescaped.
+    $monitor = Monitor::factory()->create([
+        'name' => 'Shop <!channel> & API',
+        'url' => 'https://shop.example/health?a=1&b=2',
+    ]);
+    $incident = Incident::factory()->for($monitor)->create(['summary' => 'keyword_missing']);
+
+    (new SlackSender)->send($channel, AlertPayload::incidentOpened($monitor, $incident));
+
+    Http::assertSent(function ($request) {
+        expect($request['text'])
+            ->toContain('DOWN: Shop &lt;!channel&gt; &amp; API (https://shop.example/health?a=1&amp;b=2)')
+            ->not->toContain('<!channel>');
+
+        return true;
+    });
+});
+
 it('posts a webhook body matching the contract', function () {
     Http::fake();
 
