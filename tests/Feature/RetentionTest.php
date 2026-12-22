@@ -145,7 +145,8 @@ it('prunes a large backlog in bounded chunks rather than one statement', functio
 
     $deletes = [];
     DB::listen(function ($query) use (&$deletes) {
-        if (str_starts_with(strtolower($query->sql), 'delete from "checks"')) {
+        // Identifier quotes differ by driver (" on SQLite, ` on MySQL).
+        if (str_starts_with(strtolower(str_replace(['"', '`'], '', $query->sql)), 'delete from checks')) {
             $deletes[] = $query->sql;
         }
     });
